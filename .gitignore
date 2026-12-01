@@ -1,0 +1,68 @@
+# ─── Python ─────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+env/
+ENV/
+
+# ─── Testing ─────────────────────────────────────────────
+.pytest_cache/
+.coverage
+htmlcov/
+test.db
+*.db
+
+# ─── Node / Frontend ─────────────────────────────────────
+node_modules/
+dist/
+.vite/
+*.local
+*.tsbuildinfo
+
+# ─── Environment ─────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# ─── IDE ─────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ─── Docker ──────────────────────────────────────────────
+*.log
+
+# ─── Alembic ─────────────────────────────────────────────
+# (keep versions/ committed)
+
+# ─── Generated Reports ───────────────────────────────────
+*.xlsx
+!tests/**/*.xlsx
+

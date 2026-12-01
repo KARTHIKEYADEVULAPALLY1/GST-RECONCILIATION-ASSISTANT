@@ -1,0 +1,413 @@
+import React, { useState, useEffect } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  PlusCircle,
+  Search,
+  UploadCloud,
+  CheckSquare,
+  FileSpreadsheet,
+  Clock,
+  History,
+  CheckCircle2,
+  AlertTriangle,
+  FolderOpen,
+  Calendar,
+  X,
+} from 'lucide-react';
+import { useSessionsList, useCreateSession } from '../hooks/useReconciliation';
+import { SessionStatusBadge } from '../components/ui/Badge';
+import { formatNumber, formatMonthName, formatDate } from '../utils/format';
+import type { ReconciliationSession } from '../types';
+
+export default function DashboardPage() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [isModalOpen, setIsModalOpen] = useState(searchParams.get('action') === 'new');
+  const [searchTerm, setSearchTerm] = useState('');
+
+  // Form states for new session modal
+  const currentDate = new Date();
+  const [sessionName, setSessionName] = useState('');
+  const [periodMonth, setPeriodMonth] = useState<number>(currentDate.getMonth() + 1);
+  const [periodYear, setPeriodYear] = useState<number>(currentDate.getFullYear());
+
+  // 1. Ensure the `sessions` state variable is always initialized as an empty array
+  const [sessions, setSessions] = useState<ReconciliationSession[]>([]);
+
+  const { data: rawSessionsData, isLoading } = useSessionsList(1, 100);
+  const createSessionMutation = useCreateSession();
+
+  // 3. Handle API response fallback safely (array, paginated object with items, null, or undefined)
+  useEffect(() => {
+    if (Array.isArray(rawSessionsData)) {
+      setSessions(rawSessionsData);
+    } else if (
+      rawSessionsData &&
+      typeof rawSessionsData === 'object' &&
+      'items' in (rawSessionsData as unknown as Record<string, unknown>) &&
+      Array.isArray((rawSessionsData as { items: unknown }).items)
+    ) {
+      setSessions((rawSessionsData as { items: ReconciliationSession[] }).items);
+    } else {
+      setSessions([]);
+    }
+  }, [rawSessionsData]);
+
+  const handleOpenModal = () => {
+    setIsModalOpen(true);
+    setSearchParams({ action: 'new' });
+  };
+
+  const handleCloseModal = () => {
+    setIsModalOpen(false);
+    searchParams.delete('action');
+    setSearchParams(searchParams);
+  };
+
+  const handleCreateSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sessionName.trim()) return;
+
+    try {
+      const newSession = await createSessionMutation.mutateAsync({
+        name: sessionName.trim(),
+        period_month: periodMonth,
+        period_year: periodYear,
+      });
+      handleCloseModal();
+      setSessionName('');
+      // Navigate to the newly created session's upload page
+      navigate(`/sessions/${newSession.id}/upload`);
+    } catch {
+      // Handled in mutation toast
+    }
+  };
+
+  // 2. Guard the `.filter()` operation by verifying that `sessions` is a valid array
+  const totalSessions = Array.isArray(sessions) ? sessions.length : 0;
+  const pendingReview = Array.isArray(sessions)
+    ? sessions.filter((s) => s?.status === 'review_pending').length
+    : 0;
+  const completedSessions = Array.isArray(sessions)
+    ? sessions.filter((s) => s?.status === 'completed').length
+    : 0;
+  const inProgressSessions = Array.isArray(sessions)
+    ? sessions.filter(
+        (s) => s?.status === 'files_uploaded' || s?.status === 'matching_in_progress'
+      ).length
+    : 0;
+
+  const filteredSessions = Array.isArray(sessions)
+    ? sessions.filter((s) => {
+        if (!s) return false;
+        const q = searchTerm.toLowerCase();
+        return (
+          (s.name || '').toLowerCase().includes(q) ||
+          formatMonthName(s.period_month).toLowerCase().includes(q) ||
+          (s.period_year ? s.period_year.toString().includes(q) : false)
+        );
+      })
+    : [];
+
+  return (
+    <div className="space-y-6 max-w-7xl mx-auto">
+      {/* Top Banner / Stat Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* Stat 1: Total */}
+        <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-xs flex items-center gap-4">
+          <div className="w-12 h-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+            <FolderOpen className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Total Sessions</p>
+            <h3 className="text-2xl font-bold text-gray-900 mt-0.5">{totalSessions}</h3>
+          </div>
+        </div>
+
+        {/* Stat 2: Pending Review */}
+        <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-xs flex items-center gap-4">
+          <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+            <Clock className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Pending Review</p>
+            <h3 className="text-2xl font-bold text-amber-700 mt-0.5">{pendingReview}</h3>
+          </div>
+        </div>
+
+        {/* Stat 3: In Progress / Uploaded */}
+        <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-xs flex items-center gap-4">
+          <div className="w-12 h-12 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+            <AlertTriangle className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Ready to Match</p>
+            <h3 className="text-2xl font-bold text-indigo-700 mt-0.5">{inProgressSessions}</h3>
+          </div>
+        </div>
+
+        {/* Stat 4: Completed */}
+        <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-xs flex items-center gap-4">
+          <div className="w-12 h-12 rounded-xl bg-green-50 text-green-600 flex items-center justify-center shrink-0">
+            <CheckCircle2 className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Reconciled</p>
+            <h3 className="text-2xl font-bold text-green-700 mt-0.5">{completedSessions}</h3>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Sessions Section */}
+      <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
+        {/* Section Header */}
+        <div className="p-5 border-b border-gray-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-gray-50/50">
+          <div>
+            <h2 className="text-base font-bold text-gray-900">Reconciliation Sessions</h2>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Monthly Input Tax Credit matching cycles between Purchase Books and GSTR-2B
+            </p>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search sessions..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="pl-9 pr-3 py-1.5 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 w-52"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={handleOpenModal}
+              className="inline-flex items-center gap-2 px-3.5 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 transition-colors shadow-xs"
+            >
+              <PlusCircle className="w-4 h-4" />
+              <span>New Session</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Sessions Table */}
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-gray-200 text-left text-sm">
+            <thead className="bg-gray-50 text-xs font-semibold uppercase tracking-wider text-gray-500 select-none">
+              <tr>
+                <th className="px-5 py-3">Session Name</th>
+                <th className="px-5 py-3">Period</th>
+                <th className="px-5 py-3">Status</th>
+                <th className="px-5 py-3 text-center">PR Records</th>
+                <th className="px-5 py-3 text-center">GSTR-2B Records</th>
+                <th className="px-5 py-3">Created</th>
+                <th className="px-5 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200 bg-white">
+              {isLoading ? (
+                Array.from({ length: 4 }).map((_, idx) => (
+                  <tr key={idx} className="animate-pulse">
+                    <td className="px-5 py-4"><div className="h-4 bg-gray-200 rounded w-44" /></td>
+                    <td className="px-5 py-4"><div className="h-4 bg-gray-200 rounded w-24" /></td>
+                    <td className="px-5 py-4"><div className="h-5 bg-gray-200 rounded-full w-28" /></td>
+                    <td className="px-5 py-4 text-center"><div className="h-4 bg-gray-200 rounded w-16 mx-auto" /></td>
+                    <td className="px-5 py-4 text-center"><div className="h-4 bg-gray-200 rounded w-16 mx-auto" /></td>
+                    <td className="px-5 py-4"><div className="h-4 bg-gray-200 rounded w-24" /></td>
+                    <td className="px-5 py-4 text-right"><div className="h-7 bg-gray-200 rounded-lg w-28 ml-auto" /></td>
+                  </tr>
+                ))
+              ) : filteredSessions.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-5 py-12 text-center text-gray-500">
+                    <FolderOpen className="w-8 h-8 mx-auto text-gray-300 stroke-1 mb-2" />
+                    <p className="text-sm font-medium text-gray-700">No reconciliation sessions found</p>
+                    <p className="text-xs text-gray-400 mt-1">
+                      Click "+ New Session" above to start your first GST reconciliation cycle.
+                    </p>
+                  </td>
+                </tr>
+              ) : (
+                filteredSessions.map((session: ReconciliationSession) => (
+                  <tr key={session.id} className="hover:bg-gray-50 transition-colors">
+                    <td className="px-5 py-4">
+                      <div className="font-semibold text-gray-900">{session.name}</div>
+                      <div className="text-[11px] font-mono text-gray-400">
+                        ID: REC-{session.id.slice(0, 8).toUpperCase()}
+                      </div>
+                    </td>
+
+                    <td className="px-5 py-4 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5 text-xs text-gray-700 font-medium">
+                        <Calendar className="w-3.5 h-3.5 text-blue-600" />
+                        <span>{formatMonthName(session.period_month)} {session.period_year}</span>
+                      </div>
+                    </td>
+
+                    <td className="px-5 py-4 whitespace-nowrap">
+                      <SessionStatusBadge status={session.status} />
+                    </td>
+
+                    <td className="px-5 py-4 text-center whitespace-nowrap">
+                      <span className="font-mono text-xs font-semibold text-gray-800">
+                        {session.pr_record_count !== null ? formatNumber(session.pr_record_count) : '—'}
+                      </span>
+                    </td>
+
+                    <td className="px-5 py-4 text-center whitespace-nowrap">
+                      <span className="font-mono text-xs font-semibold text-gray-800">
+                        {session.gstr2b_record_count !== null ? formatNumber(session.gstr2b_record_count) : '—'}
+                      </span>
+                    </td>
+
+                    <td className="px-5 py-4 whitespace-nowrap text-xs text-gray-500">
+                      {formatDate(session.created_at)}
+                    </td>
+
+                    <td className="px-5 py-4 whitespace-nowrap text-right text-xs">
+                      <div className="flex items-center justify-end gap-1.5">
+                        {/* Action 1: Upload */}
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/sessions/${session.id}/upload`)}
+                          title="Upload Data"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-gray-700 bg-white border border-gray-300 rounded hover:bg-gray-50 transition-colors"
+                        >
+                          <UploadCloud className="w-3.5 h-3.5 text-blue-600" />
+                          <span>Upload</span>
+                        </button>
+
+                        {/* Action 2: Review */}
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/sessions/${session.id}/review`)}
+                          title="Reconciliation Review"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 transition-colors font-medium"
+                        >
+                          <CheckSquare className="w-3.5 h-3.5" />
+                          <span>Review</span>
+                        </button>
+
+                        {/* Action 3: Reports */}
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/sessions/${session.id}/reports`)}
+                          title="Reports"
+                          className="p-1 text-gray-500 hover:text-green-700 hover:bg-green-50 rounded transition-colors"
+                        >
+                          <FileSpreadsheet className="w-4 h-4" />
+                        </button>
+
+                        {/* Action 4: Audit */}
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/sessions/${session.id}/audit`)}
+                          title="Audit Trail"
+                          className="p-1 text-gray-500 hover:text-indigo-700 hover:bg-indigo-50 rounded transition-colors"
+                        >
+                          <History className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Modal: New Reconciliation Session */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-xl shadow-2xl border border-gray-200 w-full max-w-md overflow-hidden">
+            <div className="px-6 py-4 border-b border-gray-200 bg-gray-50 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <PlusCircle className="w-5 h-5 text-blue-600" />
+                <h3 className="text-base font-bold text-gray-900">New Reconciliation Session</h3>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseModal}
+                className="text-gray-400 hover:text-gray-600 p-1 rounded hover:bg-gray-200/60 transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateSession} className="p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
+                  Session Title
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. October 2025 Reconciliation"
+                  value={sessionName}
+                  onChange={(e) => setSessionName(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
+                    Period Month
+                  </label>
+                  <select
+                    value={periodMonth}
+                    onChange={(e) => setPeriodMonth(Number(e.target.value))}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  >
+                    {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                      <option key={m} value={m}>
+                        {formatMonthName(m)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
+                    Period Year
+                  </label>
+                  <select
+                    value={periodYear}
+                    onChange={(e) => setPeriodYear(Number(e.target.value))}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  >
+                    {[2024, 2025, 2026, 2027].map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-gray-100 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={handleCloseModal}
+                  className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={createSessionMutation.isPending || !sessionName.trim()}
+                  className="px-4 py-2 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 disabled:opacity-50 transition-colors shadow-xs"
+                >
+                  {createSessionMutation.isPending ? 'Creating...' : 'Create Session'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,104 @@
+# GST Reconciliation Assistant — Task Tracker
+
+## Phase 1: Backend Foundation
+- [x] Infrastructure & Config
+  - [x] `docker-compose.yml` (Postgres 16, FastAPI backend, Vite dev server, volume, healthchecks)
+  - [x] `.env.example` & `.env` (configured for local development and Docker)
+  - [x] `backend/requirements.txt` (FastAPI, SQLAlchemy 2 async, Polars, openpyxl, etc.)
+  - [x] `backend/pyproject.toml` (pytest asyncio mode & loop scope configured)
+  - [x] `backend/app/config.py` (Pydantic BaseSettings singleton)
+  - [x] `backend/app/database.py` (Async SQLAlchemy 2.0 engine, AsyncSessionLocal, Base)
+  - [x] `backend/app/main.py` (FastAPI app, 32 routes, CORS, error handling, health endpoint)
+  - [x] `backend/alembic.ini`
+  - [x] `backend/alembic/env.py` (Async migration support)
+  - [x] `backend/scripts/seed.py` (Initial tenant & user seeding script)
+- [x] Database Models
+  - [x] `backend/app/models/__init__.py`
+  - [x] `backend/app/models/base.py` (UUIDPrimaryKeyMixin, TimestampMixin)
+  - [x] `backend/app/models/tenant.py` (Tenant multi-tenant model)
+  - [x] `backend/app/models/user.py` (User with UserRole ADMIN, REVIEWER, VIEWER)
+  - [x] `backend/app/models/reconciliation.py` (ReconciliationSession, PRRecord, GSTR2BRecord, MatchResult)
+  - [x] `backend/app/models/audit.py` (AuditLog, AuditAction)
+- [x] Alembic Migration
+  - [x] `backend/alembic/versions/0001_initial_schema.py` (Tables, indexes, and PostgreSQL immutability rules)
+- [x] Ingestion & Normalization Services
+  - [x] `backend/app/services/ingestion/normalizer.py` (GSTIN regex, invoice normalization, date parsing, strict 2dp Decimal conversion)
+  - [x] `backend/app/services/ingestion/parser.py` (Polars & openpyxl parser for PR and GSTR-2B government layout)
+  - [x] `backend/app/services/ingestion/validator.py` (CGST/SGST balance, intra-file duplicates, tax cross-checks)
+- [x] Matching Engine
+  - [x] `backend/app/services/matching/decimal_utils.py` (Strict Decimal comparison without float)
+  - [x] `backend/app/services/matching/engine.py` (Deterministic Level-1 matching, duplicate checks, configurable tolerance)
+  - [x] `backend/app/services/matching/classifier.py` (Document classification, RCM, credit/debit notes)
+- [x] Audit Service
+  - [x] `backend/app/services/audit_service.py` (Append-only write_audit_log utility)
+- [x] Middleware & Dependencies
+  - [x] `backend/app/middleware/tenant_context.py` (Tenant isolation contextvars)
+  - [x] `backend/app/middleware/error_handler.py` (Global 422 & 500 error handlers)
+  - [x] `backend/app/dependencies/auth.py` (JWT auth, password hashing, role guards)
+- [x] Pydantic Schemas
+  - [x] `backend/app/schemas/auth.py`
+  - [x] `backend/app/schemas/reconciliation.py`
+  - [x] `backend/app/schemas/report.py`
+  - [x] `backend/app/schemas/audit.py`
+- [x] API Routers (32 endpoints total)
+  - [x] `backend/app/routers/auth.py` (/api/auth/token, /api/auth/login, /api/auth/me)
+  - [x] `backend/app/routers/tenants.py` (/api/tenants)
+  - [x] `backend/app/routers/reconciliations.py` (/api/reconciliations: sessions, upload PR/GSTR2B, validation-preview, run-matching, results, summary)
+  - [x] `backend/app/routers/review.py` (/api/review: accept, reject, manual-link, summary)
+  - [x] `backend/app/routers/reports.py` (/api/reports: generate, download)
+  - [x] `backend/app/routers/audit.py` (/api/audit: logs)
+- [x] Excel Report Generator
+  - [x] `backend/app/services/reporting/excel_generator.py` (5 color-coded sheets, frozen panes, currency formatting, legal disclaimer)
+- [x] Backend Test Suite (60/60 passing)
+  - [x] `backend/tests/conftest.py` (Async SQLite test fixtures)
+  - [x] `backend/tests/test_normalizer.py` (41 tests)
+  - [x] `backend/tests/test_matching_engine.py` (11 tests)
+  - [x] `backend/tests/test_ingestion.py` (6 tests)
+  - [x] `backend/tests/test_api.py` (1 full E2E workflow test)
+  - [x] `backend/tests/test_review_summary.py` (1 9-item review counter & category preservation test)
+
+## Phase 2: Frontend
+- [x] Project Setup
+  - [x] `frontend/package.json` (React 19, Vite 6, Tailwind CSS v4, TanStack Query v5, Zustand 5, Lucide)
+  - [x] `frontend/vite.config.ts` (API proxy to backend with dynamic environment variable support)
+  - [x] `frontend/tsconfig.json` (Strict TypeScript)
+  - [x] `frontend/index.html`
+- [x] Core App Shell
+  - [x] `frontend/src/main.tsx`
+  - [x] `frontend/src/App.tsx` (React Router v7, ProtectedRoute, ToastProvider)
+  - [x] `frontend/src/types/index.ts` (Full TypeScript interfaces)
+  - [x] `frontend/src/api/client.ts` (Typed API client with JWT attachment & FormData boundary handling)
+  - [x] `frontend/src/store/authStore.ts` (Zustand with localStorage persistence)
+- [x] Layout Components
+  - [x] `frontend/src/components/layout/Layout.tsx`
+  - [x] `frontend/src/components/layout/Sidebar.tsx` (Navy navigation, brand identity, session list, compliance badge)
+  - [x] `frontend/src/components/layout/TopBar.tsx` (Dynamic breadcrumbs, user role, legal notice tag)
+- [x] UI Primitives
+  - [x] `frontend/src/components/ui/Badge.tsx` (MatchStatusBadge with all 11 statuses)
+  - [x] `frontend/src/components/ui/DataTable.tsx`
+  - [x] `frontend/src/components/ui/Toast.tsx`
+- [x] Pages
+  - [x] `frontend/src/pages/LoginPage.tsx` (Safe error parsing, OAuth2 form data & JSON support)
+  - [x] `frontend/src/pages/DashboardPage.tsx` (Safe session array fallback, metric cards, period breakdown)
+  - [x] `frontend/src/pages/UploadPage.tsx`
+  - [x] `frontend/src/pages/ReviewPage.tsx`
+  - [x] `frontend/src/pages/ReportsPage.tsx`
+  - [x] `frontend/src/pages/AuditLogPage.tsx`
+- [x] Review & Upload Components
+  - [x] `frontend/src/components/review/ReconciliationTable.tsx`
+  - [x] `frontend/src/components/review/MatchResultRow.tsx` (Side-by-side PR vs 2B diffs, tax breakdown, inline notes)
+  - [x] `frontend/src/components/review/ManualLinkModal.tsx`
+  - [x] `frontend/src/components/upload/FileDropzone.tsx`
+  - [x] `frontend/src/components/upload/ValidationPreview.tsx`
+- [x] Hooks
+  - [x] `frontend/src/hooks/useReconciliation.ts` (All TanStack Query v5 hooks with cache invalidation)
+- [x] Frontend Verification
+  - [x] `npm run type-check` (0 errors)
+  - [x] `npm run build` (Clean production bundle)
+
+## Phase 3: Documentation & Verification
+- [x] `README.md` (Setup, Docker, architecture, workflow, rules)
+- [x] `FINAL_TEST_REPORT.md` (Detailed verification results, test matrix, security checks)
+- [x] Sample GST test datasets (`backend/tests/sample_purchase_register.xlsx` & `sample_gstr2b.xlsx`)
+- [x] Verification of generated Excel report (`backend/tests/sample_reconciliation_report.xlsx`)
+- [x] Live end-to-end container integration (PostgreSQL + FastAPI + React Vite running simultaneously)
