@@ -127,3 +127,7 @@
 - [x] Team page (add member, change role, deactivate) and Change password dialog
 - [x] Eye toggle on password fields; demo credentials removed from the login page
 - [x] 147 backend tests; browser test of sign-up → team → member login → password change
+
+## Phase 7: Local Docker robustness (v2.1.1)
+- [x] Configurable host ports and volume name; project-scoped container names; override file git-ignored
+- [x] README troubleshooting table (port in use, old container names, password mismatch, DB not running, sign-up hidden, missing demo user)

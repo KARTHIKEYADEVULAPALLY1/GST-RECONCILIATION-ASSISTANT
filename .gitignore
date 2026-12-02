@@ -58,6 +58,9 @@ Thumbs.db
 
 # ─── Docker ──────────────────────────────────────────────
 *.log
+# Machine-specific Compose tweaks (e.g. disabling a published port)
+docker-compose.override.yml
+compose.override.yml
 
 # ─── Alembic ─────────────────────────────────────────────
 # (keep versions/ committed)

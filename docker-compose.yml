@@ -1,16 +1,20 @@
 # Local development stack: PostgreSQL + FastAPI (hot reload) + Vite dev server.
 # For production use docker-compose.prod.yml.
+#
+# Host ports and the database volume can be changed in .env (see .env.example) if
+# something else on your machine already uses them. Containers are named per Compose
+# project (e.g. gst-reconciliation-assistant-backend-1), so several copies never clash.
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: gst_postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: gst_reconciliation
       POSTGRES_USER: gst_user
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gst_pass}
     ports:
-      - "127.0.0.1:5432:5432" # reachable from this machine only
+      # Only for database tools on this machine; the app itself talks to Postgres inside Docker.
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -22,7 +26,6 @@ services:
   backend:
     build:
       context: ./backend
-    container_name: gst_backend
     restart: unless-stopped
     env_file:
       - path: .env
@@ -31,7 +34,7 @@ services:
       ENVIRONMENT: development
       DATABASE_URL: postgresql+asyncpg://gst_user:${POSTGRES_PASSWORD:-gst_pass}@postgres:5432/gst_reconciliation
     ports:
-      - "8000:8000"
+      - "${BACKEND_HOST_PORT:-8000}:8000"
     volumes:
       - ./backend:/app
     depends_on:
@@ -45,10 +48,9 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile.dev
-    container_name: gst_frontend
     restart: unless-stopped
     ports:
-      - "5173:5173"
+      - "${FRONTEND_HOST_PORT:-5173}:5173"
     volumes:
       - ./frontend:/app
       - /app/node_modules
@@ -60,4 +62,6 @@ services:
 
 volumes:
   postgres_data:
-    name: gst_postgres_data
+    # Default kept as "gst_postgres_data" so existing local databases are reused after
+    # upgrading. Set POSTGRES_VOLUME_NAME to keep a separate database per copy.
+    name: ${POSTGRES_VOLUME_NAME:-gst_postgres_data}

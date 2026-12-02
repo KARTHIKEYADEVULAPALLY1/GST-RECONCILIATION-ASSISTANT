@@ -1,4 +1,4 @@
-# GST Reconciliation Assistant — Test Report (v2.1.0)
+# GST Reconciliation Assistant — Test Report (v2.1.1)
 
 **Date:** 2 December 2026 · **Environment:** Linux, Python 3.13 (CI: 3.12), Node.js 22, PostgreSQL 16, Docker Engine 29
 
@@ -22,6 +22,7 @@ Other checks:
 | Check | Result |
 |---|---|
 | Repeated runs (stability) | ✅ passed ×3, no flaky tests |
+| Dev compose with custom `POSTGRES_HOST_PORT` / `POSTGRES_VOLUME_NAME`: Postgres healthy on the custom port, project-scoped container name | ✅ |
 | Browser: sign-up → Team (add member) → member sign-in → change password → re-login; eye toggle; no demo credentials | ✅ no console errors |
 | `ruff check . --select F,E9,B` | ✅ clean |
 | `alembic upgrade head` → `alembic check` → `downgrade base` → `upgrade head` (PostgreSQL 16) | ✅ no drift, reversible |
