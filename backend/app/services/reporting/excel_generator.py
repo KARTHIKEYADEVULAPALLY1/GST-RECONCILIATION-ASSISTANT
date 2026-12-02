@@ -205,6 +205,8 @@ def _write_summary_sheet(wb: Workbook, *, session_name: str, period: str, summar
     ws.append(title(session_name, TITLE_FONT))
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     ws.append(title(f"Tax period: {period}  |  Generated: {generated}", SUBTITLE_FONT))
+    if meta.get("client"):
+        ws.append(title(f"Client: {meta['client']}", SUBTITLE_FONT))
     details = f"Status: {meta.get('status', '')}  |  Tolerance: ₹{meta.get('tolerance') or '0.00'}"
     if meta.get("generated_by"):
         details += f"  |  Prepared by: {meta['generated_by']}"

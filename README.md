@@ -8,6 +8,9 @@ Reconciles a client's **Purchase Register (books)** with the **GSTR-2B** stateme
 
 ## Features
 
+- **Clients per firm.** A firm keeps a list of the businesses it reconciles, each with a name and GSTIN. Every reconciliation is for one client and one month, so a firm can reconcile April for all its clients.
+  - A GSTR-2B portal file that states a different taxpayer GSTIN from the client's is refused, so the wrong client's statement can't be uploaded by mistake.
+  - Clients can be filtered on the Dashboard. Clients with history are archived rather than deleted, and a client's GSTIN is locked once it has sessions.
 - **Ingestion that never drops rows silently.** Reads `.xlsx` and `.csv` files, including the **GST-portal GSTR-2B Excel export** (title rows, two-row merged headers, `B2B` + `B2B-CDNR` sheets).
   - Every rejected row is reported with its sheet, row number and reason, and stays visible after a reload.
   - Handles Indian number formats such as `1,23,456.50`, `₹ 500`, `(250.00)` and `-`.
@@ -82,7 +85,7 @@ Migrations run automatically when the backend container starts.
 
 Sign-up is on by default in development and off in production. Set `ALLOW_TENANT_SELF_REGISTRATION=true` or `false` in `.env` to override it.
 
-Optional demo data for local testing: `docker compose exec backend python scripts/seed.py` creates the firm **Demo CA Firm** with these users (development only):
+Optional demo data for local testing: `docker compose exec backend python scripts/seed.py` creates the firm **Demo CA Firm**, two demo clients (*Acme Traders*, *Beta Stores*) and these users (development only):
 
 | Email | Password | Role |
 |---|---|---|
@@ -204,14 +207,14 @@ Re-uploading either file, or re-running matching, replaces earlier results and t
 ```
 backend/
   app/
-    routers/         auth, tenants, reconciliations (sessions, uploads, matching, sign-off), review, reports, audit
+    routers/         auth, tenants, clients, reconciliations (sessions, uploads, matching, sign-off), review, reports, audit
     services/
       ingestion/     parser (header detection, portal sheets), normaliser, validator
       matching/      engine, document classifier, Decimal helpers
       reporting/     Excel workbook generator
       session_service.py   tenant-scoped lookups, locking, SQL summaries
     models/ schemas/ dependencies/ middleware/
-  alembic/versions/  0001 initial schema, 0002 CESS / document type / engine verdict / sign-off
+  alembic/versions/  0001 initial schema, 0002 CESS / document type / engine verdict / sign-off, 0003 clients
   scripts/seed.py    first tenant and users
   tests/
 frontend/

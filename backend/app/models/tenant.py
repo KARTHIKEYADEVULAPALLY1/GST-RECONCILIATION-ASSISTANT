@@ -8,6 +8,7 @@ from app.database import Base
 from app.models.base import TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
+    from app.models.client import Client
     from app.models.user import User
     from app.models.reconciliation import ReconciliationSession
 
@@ -24,6 +25,11 @@ class Tenant(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # Relationships
     users: Mapped[list["User"]] = relationship(
         "User",
+        back_populates="tenant",
+        cascade="all, delete-orphan",
+    )
+    clients: Mapped[list["Client"]] = relationship(
+        "Client",
         back_populates="tenant",
         cascade="all, delete-orphan",
     )

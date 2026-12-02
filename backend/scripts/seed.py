@@ -29,11 +29,17 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # no
 
 from app.config import settings  # noqa: E402
 from app.dependencies.auth import get_password_hash  # noqa: E402
+from app.models.client import Client  # noqa: E402
 from app.models.tenant import Tenant  # noqa: E402
 from app.models.user import User, UserRole  # noqa: E402
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+DEMO_CLIENTS = [
+    ("Acme Traders", "27AAPFU0939F1ZV"),
+    ("Beta Stores", None),
+]
 
 DEMO_USERS = [
     ("admin@demo.com", "admin123", "Demo Administrator", UserRole.ADMIN),
@@ -95,6 +101,16 @@ async def seed(reset_passwords: bool) -> None:
                 print(f"[OK] Password reset for {email} / {shown}")
             else:
                 print(f"[INFO] User exists, left unchanged: {email}")
+
+        # Development demo data: two clients to reconcile (never in production or custom seeds).
+        if not settings.is_production and not os.environ.get("SEED_ADMIN_EMAIL"):
+            for name, gstin in DEMO_CLIENTS:
+                exists = (
+                    await db.execute(select(Client).where(Client.tenant_id == tenant.id, Client.name == name))
+                ).scalar_one_or_none()
+                if exists is None:
+                    db.add(Client(tenant_id=tenant.id, name=name, gstin=gstin, is_active=True))
+                    print(f"[OK] Created demo client: {name}" + (f" ({gstin})" if gstin else ""))
 
         await db.commit()
 

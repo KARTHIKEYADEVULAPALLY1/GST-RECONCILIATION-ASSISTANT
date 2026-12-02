@@ -27,6 +27,7 @@ from app.database import Base
 from app.models.base import TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
+    from app.models.client import Client
     from app.models.tenant import Tenant
     from app.models.user import User
 
@@ -84,13 +85,20 @@ def category_for_status(status: "MatchStatus | None") -> str:
 
 
 class ReconciliationSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """Monthly GST reconciliation session for a tenant."""
+    """Monthly GST reconciliation for one client of a tenant (firm)."""
 
     __tablename__ = "reconciliation_sessions"
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("tenants.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        # NO ACTION (checked at end of statement): a client with sessions can't be deleted on
+        # its own, but deleting a whole tenant cascades to both tables cleanly.
+        ForeignKey("clients.id"),
         nullable=False,
     )
     period_month: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -122,12 +130,24 @@ class ReconciliationSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("tenant_id", "period_month", "period_year", name="uq_session_tenant_period"),
+        UniqueConstraint("client_id", "period_month", "period_year", name="uq_session_client_period"),
         Index("ix_session_tenant", "tenant_id"),
+        Index("ix_session_client", "client_id"),
     )
 
     # Relationships
     tenant: Mapped["Tenant"] = relationship("Tenant", back_populates="sessions")
+    # Every session has a client (NOT NULL), so an INNER join is correct and lets
+    # PostgreSQL apply row locks (FOR UPDATE) to the joined query.
+    client: Mapped["Client"] = relationship("Client", back_populates="sessions", lazy="joined", innerjoin=True)
+
+    @property
+    def client_name(self) -> str | None:
+        return self.client.name if self.client is not None else None
+
+    @property
+    def client_gstin(self) -> str | None:
+        return self.client.gstin if self.client is not None else None
     creator: Mapped["User"] = relationship("User")
     pr_records: Mapped[list["PRRecord"]] = relationship(
         "PRRecord",

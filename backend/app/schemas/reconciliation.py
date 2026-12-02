@@ -8,8 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class SessionCreate(BaseModel):
-    """Payload to initiate a new reconciliation session."""
+    """Payload to initiate a new reconciliation session for one client and month."""
 
+    client_id: UUID = Field(description="Client (of this firm) the reconciliation is for")
     period_month: int = Field(ge=1, le=12, description="Tax period month (1-12)")
     period_year: int = Field(ge=2017, le=2099, description="Tax period year (GST started July 2017)")
     name: str = Field(min_length=1, max_length=255, description="Human readable session name")
@@ -29,6 +30,9 @@ class SessionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    client_id: UUID
+    client_name: str | None = None
+    client_gstin: str | None = None
     period_month: int
     period_year: int
     name: str

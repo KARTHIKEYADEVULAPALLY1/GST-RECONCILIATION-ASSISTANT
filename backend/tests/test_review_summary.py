@@ -3,6 +3,8 @@
 from decimal import Decimal
 from uuid import UUID
 import pytest
+
+from tests.conftest import new_client
 from app.models.reconciliation import MatchStatus, MatchResult, PRRecord, GSTR2BRecord
 from app.models.user import User, UserRole
 from app.dependencies.auth import get_password_hash
@@ -46,7 +48,7 @@ async def test_summary_and_filter_counters_with_9_items(client):
     # 3. Create Session
     session_res = await client.post(
         "/api/reconciliations/sessions",
-        json={"period_month": 10, "period_year": 2024, "name": "October 2024 Reconciliation"},
+        json={"client_id": await new_client(client, headers), "period_month": 10, "period_year": 2024, "name": "October 2024 Reconciliation"},
         headers=headers,
     )
     assert session_res.status_code == 201

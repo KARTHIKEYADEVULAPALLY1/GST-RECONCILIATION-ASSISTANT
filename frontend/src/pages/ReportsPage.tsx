@@ -131,6 +131,13 @@ export default function ReportsPage() {
         <div className="flex items-center gap-2 text-xs text-gray-600 bg-white px-3 py-2 rounded-lg border border-gray-200 shadow-xs">
           <Calendar className="w-4 h-4 text-blue-600" />
           <span>
+            {session?.client_name && (
+              <>
+                Client: <strong>{session.client_name}</strong>
+                {session.client_gstin && <span className="font-mono text-gray-500"> ({session.client_gstin})</span>}
+                <span className="text-gray-300 mx-1">|</span>
+              </>
+            )}
             Period: <strong>{session ? `${formatMonthName(session.period_month)} ${session.period_year}` : '—'}</strong>
           </span>
         </div>

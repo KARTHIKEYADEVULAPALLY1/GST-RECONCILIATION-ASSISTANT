@@ -6,7 +6,7 @@ import io
 import openpyxl
 
 from app.models.user import UserRole
-from tests.conftest import add_user, create_tenant_with_user, login, make_excel_bytes
+from tests.conftest import add_user, create_tenant_with_user, first_client_id, login, make_excel_bytes, new_client
 
 A = "27AAPFU0939F1ZV"
 B = "29GGGGG1314R9Z6"
@@ -32,7 +32,8 @@ async def _setup(client, db_session, role=UserRole.ADMIN):
     admin_h = await login(client, "admin@a.com", "AdminPass123!")
     await add_user(db_session, tenant.id, email="rev@a.com", role=UserRole.REVIEWER)
     rev_h = await login(client, "rev@a.com", "Password123!")
-    res = await client.post("/api/reconciliations/sessions", json={"period_month": 4, "period_year": 2024, "name": " Apr 24 "}, headers=admin_h)
+    cid = await new_client(client, admin_h, gstin="27AAPFU0939F1ZV")
+    res = await client.post("/api/reconciliations/sessions", json={"client_id": cid, "period_month": 4, "period_year": 2024, "name": " Apr 24 "}, headers=admin_h)
     assert res.status_code == 201
     assert res.json()["name"] == "Apr 24"
     return res.json()["id"], admin_h, rev_h
@@ -226,11 +227,12 @@ async def test_report_is_fresh_and_respects_sections(client, db_session):
 
 async def test_duplicate_period_and_delete_rules(client, db_session):
     sid, admin_h, _, _ = await _matched_session(client, db_session)
-    dup = await client.post("/api/reconciliations/sessions", json={"period_month": 4, "period_year": 2024, "name": "again"}, headers=admin_h)
+    cid = await first_client_id(client, admin_h)
+    dup = await client.post("/api/reconciliations/sessions", json={"client_id": cid, "period_month": 4, "period_year": 2024, "name": "again"}, headers=admin_h)
     assert dup.status_code == 409
     assert (await client.delete(f"/api/reconciliations/sessions/{sid}", headers=admin_h)).status_code == 400
 
-    draft = (await client.post("/api/reconciliations/sessions", json={"period_month": 5, "period_year": 2024, "name": "May"}, headers=admin_h)).json()
+    draft = (await client.post("/api/reconciliations/sessions", json={"client_id": cid, "period_month": 5, "period_year": 2024, "name": "May"}, headers=admin_h)).json()
     assert (await client.delete(f"/api/reconciliations/sessions/{draft['id']}", headers=admin_h)).status_code == 204
     logs = (await client.get("/api/audit/logs", headers=admin_h)).json()["items"]
     assert any(log["action"] == "session_deleted" for log in logs)

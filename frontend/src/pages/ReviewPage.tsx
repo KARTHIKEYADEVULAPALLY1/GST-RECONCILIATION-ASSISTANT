@@ -119,6 +119,12 @@ export default function ReviewPage() {
                 {session ? `${formatMonthName(session.period_month)} ${session.period_year}` : ''}
               </span>
             </h2>
+            {session?.client_name && (
+              <p className="text-xs text-gray-600 mt-0.5">
+                Client: <strong>{session.client_name}</strong>
+                {session.client_gstin && <span className="font-mono text-gray-500"> ({session.client_gstin})</span>}
+              </p>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

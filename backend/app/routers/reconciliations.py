@@ -37,6 +37,7 @@ from app.schemas.reconciliation import (
     ValidationIssue,
     ValidationPreviewResponse,
 )
+from app.routers.clients import get_client_or_404
 from app.services.audit_service import client_ip, write_audit_log
 from app.services.ingestion.parser import (
     SUPPORTED_EXTENSIONS,
@@ -75,10 +76,16 @@ async def create_session(
     db: Annotated[AsyncSession, Depends(get_db)],
     request: Request,
 ) -> SessionResponse:
-    """Create a new monthly reconciliation session scoped to the tenant (one per period)."""
+    """Create a monthly reconciliation session for one of the firm's clients (one per client per month)."""
+    client = await get_client_or_404(db, payload.client_id, current_user.tenant_id)
+    if not client.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Client '{client.name}' is archived. Restore it before starting a new session.",
+        )
     existing = await db.execute(
         select(ReconciliationSession.id).where(
-            ReconciliationSession.tenant_id == current_user.tenant_id,
+            ReconciliationSession.client_id == client.id,
             ReconciliationSession.period_month == payload.period_month,
             ReconciliationSession.period_year == payload.period_year,
         )
@@ -86,11 +93,15 @@ async def create_session(
     if existing.scalar_one_or_none():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Reconciliation session for period {payload.period_month:02d}/{payload.period_year} already exists",
+            detail=(
+                f"A reconciliation session for {client.name} for "
+                f"{payload.period_month:02d}/{payload.period_year} already exists"
+            ),
         )
 
     session = ReconciliationSession(
         tenant_id=current_user.tenant_id,
+        client_id=client.id,
         period_month=payload.period_month,
         period_year=payload.period_year,
         name=payload.name,
@@ -113,11 +124,16 @@ async def create_session(
         entity_type="ReconciliationSession",
         entity_id=session.id,
         session_id=session.id,
-        new_value={"name": session.name, "period": f"{session.period_month:02d}/{session.period_year}"},
+        new_value={
+            "name": session.name,
+            "period": f"{session.period_month:02d}/{session.period_year}",
+            "client": client.name,
+            "client_gstin": client.gstin,
+        },
         ip_address=client_ip(request),
     )
     await db.commit()
-    await db.refresh(session)
+    session = await get_session_or_404(db, session.id, current_user.tenant_id)
     return SessionResponse.model_validate(session)
 
 
@@ -127,14 +143,17 @@ async def list_sessions(
     db: Annotated[AsyncSession, Depends(get_db)],
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    client_id: Optional[UUID] = Query(None, description="Only sessions for this client"),
 ) -> PaginatedSessions:
     """Paginated reconciliation sessions for the tenant, newest period first."""
-    scope = ReconciliationSession.tenant_id == current_user.tenant_id
-    total = (await db.execute(select(func.count(ReconciliationSession.id)).where(scope))).scalar_one()
+    scope = [ReconciliationSession.tenant_id == current_user.tenant_id]
+    if client_id is not None:
+        scope.append(ReconciliationSession.client_id == client_id)
+    total = (await db.execute(select(func.count(ReconciliationSession.id)).where(*scope))).scalar_one()
     sessions = (
         await db.execute(
             select(ReconciliationSession)
-            .where(scope)
+            .where(*scope)
             .order_by(
                 ReconciliationSession.period_year.desc(),
                 ReconciliationSession.period_month.desc(),
@@ -278,6 +297,29 @@ async def _handle_upload(
     file_bytes, filename = await _read_upload(file)
     is_pr = kind == "pr"
     result = _parse_or_400(parse_pr_file if is_pr else parse_gstr2b_file, file_bytes, filename)
+
+    if not is_pr:
+        client_gstin = session.client.gstin if session.client else None
+        if result.recipient_gstin and client_gstin and result.recipient_gstin != client_gstin:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"This GSTR-2B belongs to GSTIN {result.recipient_gstin}, but this session is for "
+                    f"{session.client.name} ({client_gstin}). Check that you picked the right client and file."
+                ),
+            )
+        if result.recipient_gstin and client_gstin:
+            result.notices.insert(0, f"Verified: statement is for the client's GSTIN {client_gstin}")
+        elif client_gstin:
+            result.notices.insert(
+                0, f"Could not confirm the client GSTIN {client_gstin}: the file does not state the taxpayer GSTIN"
+            )
+        elif result.recipient_gstin:
+            result.notices.insert(
+                0,
+                f"Statement is for GSTIN {result.recipient_gstin}; add it to the client's details so "
+                "future uploads are checked",
+            )
 
     model = PRRecord if is_pr else GSTR2BRecord
     await _invalidate_matching(db, session)

@@ -1,7 +1,7 @@
 """Sign-up (new firm + first Admin) and the public login-screen options."""
 
 from app.config import Settings, settings
-from tests.conftest import create_tenant_with_user, login
+from tests.conftest import create_tenant_with_user, login, new_client
 
 SIGNUP = {
     "firm_name": "Rao & Associates",
@@ -69,7 +69,9 @@ async def test_registered_firm_is_isolated(client, db_session):
     await create_tenant_with_user(db_session, tenant_name="Old Firm", email="a@old.in")
     old_h = await login(client, "a@old.in", "AdminPass123!")
     await client.post(
-        "/api/reconciliations/sessions", json={"period_month": 4, "period_year": 2024, "name": "Old"}, headers=old_h
+        "/api/reconciliations/sessions",
+        json={"client_id": await new_client(client, old_h), "period_month": 4, "period_year": 2024, "name": "Old"},
+        headers=old_h,
     )
     new = (await client.post("/api/auth/register", json=SIGNUP)).json()
     new_h = {"Authorization": f"Bearer {new['access_token']}"}

@@ -4,7 +4,7 @@ import pytest
 
 from app.config import InsecureConfigurationError, Settings, settings
 from app.models.user import UserRole
-from tests.conftest import add_user, create_tenant_with_user, login, make_excel_bytes
+from tests.conftest import add_user, create_tenant_with_user, first_client_id, login, make_excel_bytes, new_client
 
 GOOD_PROD = {
     "ENVIRONMENT": "production",
@@ -119,7 +119,7 @@ async def test_admin_cannot_demote_or_deactivate_self(client, db_session):
 async def _session_with_data(client, headers) -> str:
     res = await client.post(
         "/api/reconciliations/sessions",
-        json={"period_month": 4, "period_year": 2024, "name": "Apr 24"},
+        json={"client_id": await new_client(client, headers), "period_month": 4, "period_year": 2024, "name": "Apr 24"},
         headers=headers,
     )
     assert res.status_code == 201, res.text
@@ -151,7 +151,7 @@ async def test_viewer_is_read_only(client, db_session):
     assert (await client.post(f"/api/reconciliations/sessions/{sid}/upload/pr", files=file, headers=viewer_h)).status_code == 403
     assert (await client.post(f"/api/reconciliations/sessions/{sid}/run-matching", headers=viewer_h)).status_code == 403
     assert (await client.patch(f"/api/review/matches/{match_id}/accept", json={}, headers=viewer_h)).status_code == 403
-    assert (await client.post("/api/reconciliations/sessions", json={"period_month": 5, "period_year": 2024, "name": "x"}, headers=viewer_h)).status_code == 403
+    assert (await client.post("/api/reconciliations/sessions", json={"client_id": await first_client_id(client, admin_h), "period_month": 5, "period_year": 2024, "name": "x"}, headers=viewer_h)).status_code == 403
     assert (await client.get("/api/audit/logs", headers=viewer_h)).status_code == 403
     assert (await client.get("/api/tenants/me/users", headers=viewer_h)).status_code == 403
 
@@ -193,5 +193,9 @@ async def test_cross_tenant_access_is_not_found(client, db_session):
     assert (await client.get("/api/reconciliations/sessions", headers=b_h)).json()["total"] == 0
 
     # Same period is allowed for a different tenant
-    res = await client.post("/api/reconciliations/sessions", json={"period_month": 4, "period_year": 2024, "name": "B"}, headers=b_h)
+    res = await client.post(
+        "/api/reconciliations/sessions",
+        json={"client_id": await new_client(client, b_h), "period_month": 4, "period_year": 2024, "name": "B"},
+        headers=b_h,
+    )
     assert res.status_code == 201

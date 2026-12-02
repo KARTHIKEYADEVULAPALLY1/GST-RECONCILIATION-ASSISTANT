@@ -121,3 +121,16 @@ async def login(client: AsyncClient, email: str, password: str) -> dict[str, str
     res = await client.post("/api/auth/login", json={"email": email, "password": password})
     assert res.status_code == 200, res.text
     return {"Authorization": f"Bearer {res.json()['access_token']}"}
+
+
+async def new_client(client: AsyncClient, headers: dict[str, str], name: str = "Acme Traders", gstin: str | None = None) -> str:
+    """Create a client of the caller's firm via the API and return its id."""
+    res = await client.post("/api/clients", json={"name": name, "gstin": gstin}, headers=headers)
+    assert res.status_code == 201, res.text
+    return res.json()["id"]
+
+
+async def first_client_id(client: AsyncClient, headers: dict[str, str]) -> str:
+    res = await client.get("/api/clients", headers=headers)
+    assert res.status_code == 200, res.text
+    return res.json()[0]["id"]

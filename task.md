@@ -131,3 +131,9 @@
 ## Phase 7: Local Docker robustness (v2.1.1)
 - [x] Configurable host ports and volume name; project-scoped container names; override file git-ignored
 - [x] README troubleshooting table (port in use, old container names, password mismatch, DB not running, sign-up hidden, missing demo user)
+
+## Phase 8: Clients per firm (v2.2.0)
+- [x] Client model + migration 0003 (back-fill, per-client unique period), `/api/clients`, archive/delete rules, tenant isolation
+- [x] GSTR-2B taxpayer GSTIN check against the client's GSTIN
+- [x] Clients page, New Session client picker, Dashboard client filter/column, client shown on session pages and in reports
+- [x] 155 tests on SQLite and PostgreSQL 16; migration verified on existing data; browser test of the full client flow

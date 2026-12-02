@@ -4,6 +4,8 @@ import io
 import openpyxl
 import pytest
 
+from tests.conftest import new_client
+
 
 
 def make_excel_bytes(headers: list[str], rows: list[list]) -> bytes:
@@ -74,7 +76,7 @@ async def test_full_reconciliation_workflow(client):
     # 6. Create Reconciliation Session
     session_res = await client.post(
         "/api/reconciliations/sessions",
-        json={"period_month": 4, "period_year": 2024, "name": "April 2024 Reconciliation"},
+        json={"client_id": await new_client(client, headers), "period_month": 4, "period_year": 2024, "name": "April 2024 Reconciliation"},
         headers=headers,
     )
     assert session_res.status_code == 201
