@@ -92,6 +92,19 @@ Optional demo data for local testing: `docker compose exec backend python script
 
 Re-running the seed never changes existing users unless you pass `--reset-passwords`.
 
+### Troubleshooting local Docker
+
+| Symptom | Fix |
+|---|---|
+| `ports are not available` / `bind: ... forbidden` on **5432**, 8000 or 5173 | Something else uses the port (for example PostgreSQL installed on Windows). Set `POSTGRES_HOST_PORT`, `BACKEND_HOST_PORT` or `FRONTEND_HOST_PORT` in `.env` to a free port, e.g. `POSTGRES_HOST_PORT=55432`, then `docker compose up -d`. If you set `FRONTEND_HOST_PORT`, open the app on that port. |
+| `container name "/gst_postgres" is already in use` | Left over from an older copy, which used fixed container names. Remove the old containers once: `docker rm -f gst_postgres gst_backend gst_frontend`. Current versions name containers per project, so this no longer happens. |
+| Backend log: `password authentication failed` | The database volume was created with another `POSTGRES_PASSWORD`. Either restore that password in `.env`, or start a fresh database by setting a new `POSTGRES_VOLUME_NAME` in `.env`, or by removing the old volume (`docker compose down`, then `docker volume rm gst_postgres_data`). Removing the volume deletes its data. |
+| Backend log: `Name or service not known` | The database container isn't running. Run `docker compose down` then `docker compose up -d`, and check `docker compose ps`. |
+| No **Create account** tab on the login page | Your `.env` has `ALLOW_TENANT_SELF_REGISTRATION=false` (older example file). Remove the line or set it to `true`. |
+| A login says "Incorrect email or password" for a demo user | The account may not exist in this database. Run `docker compose exec backend python scripts/seed.py` (it only adds missing users). |
+
+Machine-specific tweaks can also go in `docker-compose.override.yml`, which Compose reads automatically and git ignores.
+
 ## Production deployment
 
 ```bash

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.1.1 — 2026-12-02
+
+### Fixed (local Docker setup)
+- Host ports are configurable: `POSTGRES_HOST_PORT`, `BACKEND_HOST_PORT`, `FRONTEND_HOST_PORT`. Startup no longer fails when PostgreSQL (or anything else) already uses 5432, 8000 or 5173.
+- Dropped the fixed container names (`gst_postgres` etc.). Containers are now named per Compose project, so older copies can't block startup.
+- Database volume name is configurable (`POSTGRES_VOLUME_NAME`). The default stays `gst_postgres_data`, so existing local data is kept.
+- `docker-compose.override.yml` is git-ignored.
+- README: troubleshooting table for local Docker problems.
+
 ## 2.1.0 — 2026-12-02
 
 ### Added
