@@ -74,6 +74,9 @@ async def test_upload_reports_rejected_rows(client, db_session):
 
     preview = (await client.get(f"/api/reconciliations/sessions/{sid}/validation-preview", headers=rev_h)).json()
     assert len(preview["pr_errors"]) == 1  # persisted, still visible after reload
+    # B ("29GGGGG1314R9Z6") is format-valid but fails the check digit: imported, flagged as a warning.
+    checksum = [w for w in preview["pr_warnings"] if "check digit" in w["message"]]
+    assert checksum and all(w["severity"] == "warning" for w in checksum)
 
 
 async def test_upload_rejects_bad_type_and_oversize(client, db_session, monkeypatch):

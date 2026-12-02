@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.1 — 2026-12-02
+
+### Added
+- GSTIN check-digit verification, reported as a validation *warning* (rows are still imported and matched).
+- Date parsing for CSV-exported datetimes (`2024-04-15 00:00:00`, ISO `T` form), `dd.mm.yyyy` and two-digit years (`15/04/24`, `15-Apr-24`).
+
+### Changed
+- Matching package docstring no longer mentions "fuzzy" matching (Level-1 only).
+
 ## 2.0.0 — 2026-12-02
 
 ### Fixed

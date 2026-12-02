@@ -11,6 +11,8 @@ Reconciles a client's **Purchase Register (books)** with the **GSTR-2B** stateme
 - **Ingestion that never drops rows silently.** Reads `.xlsx` and `.csv` files, including the **GST-portal GSTR-2B Excel export** (title rows, two-row merged headers, `B2B` + `B2B-CDNR` sheets).
   - Every rejected row is reported with its sheet, row number and reason, and stays visible after a reload.
   - Handles Indian number formats such as `1,23,456.50`, `₹ 500`, `(250.00)` and `-`.
+  - Reads common export date formats: `15/04/2024`, `15.04.2024`, `15/04/24`, `15-Apr-2024`, `2024-04-15 00:00:00` and Excel date serials.
+  - Checks each supplier GSTIN's format (an invalid one rejects the row) and its check digit. A failed check digit is only a *warning* (possible typo), because sample and legacy GSTINs in real files often fail it.
 - **CESS support** on both sides. Total tax = IGST + CGST + SGST/UTGST + Cess.
 - **Deterministic Level-1 matching.**
   - Key: supplier GSTIN + document type + normalised document number. Credit or debit notes never collide with an invoice that has the same number.
@@ -131,7 +133,7 @@ npm run dev
 
 ```bash
 cd backend
-pytest -q                                   # SQLite, a fresh DB per test
+pytest -q                                   # SQLite, a fresh DB per test (140 tests)
 TEST_DATABASE_URL=postgresql+asyncpg://gst_user:gst_pass@localhost:5432/gst_test pytest -q   # PostgreSQL
 ruff check . --select F,E9,B --ignore B008
 alembic check                               # models and migrations are in sync

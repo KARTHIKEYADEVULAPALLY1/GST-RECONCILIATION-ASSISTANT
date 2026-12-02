@@ -2,6 +2,7 @@
 
 from app.services.ingestion.normalizer import (
     GSTIN_PATTERN,
+    gstin_checksum_valid,
     normalize_invoice_number,
     parse_date,
     to_decimal,
@@ -28,6 +29,7 @@ __all__ = [
     "GSTIN_PATTERN",
     "normalize_invoice_number",
     "validate_gstin",
+    "gstin_checksum_valid",
     "parse_date",
     "to_decimal",
     "to_optional_decimal",
