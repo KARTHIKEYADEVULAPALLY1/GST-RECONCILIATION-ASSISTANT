@@ -227,3 +227,36 @@ export interface SuggestedMatchList {
   total: number;
   high_confidence: number;
 }
+
+export interface SupplierFollowUpItem {
+  kind: 'missing_in_2b' | 'value_mismatch' | 'not_in_books';
+  invoice_number: string;
+  invoice_date: string | null;
+  document_type: string | null;
+  our_taxable: string | null;
+  our_tax: string | null;
+  reported_taxable: string | null;
+  reported_tax: string | null;
+  reported_invoice_number: string | null;
+  detail: string | null;
+  review_status: string;
+}
+
+export interface SupplierFollowUp {
+  supplier_gstin: string;
+  supplier_name: string | null;
+  missing_in_2b: number;
+  value_mismatch: number;
+  not_in_books: number;
+  tax_at_stake: string;
+  email_subject: string;
+  email_body: string;
+  items: SupplierFollowUpItem[];
+}
+
+export interface SupplierFollowUpList {
+  client_name: string | null;
+  client_gstin: string | null;
+  period_label: string;
+  suppliers: SupplierFollowUp[];
+}

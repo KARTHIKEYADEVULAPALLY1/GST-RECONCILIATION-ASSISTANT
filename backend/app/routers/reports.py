@@ -9,10 +9,11 @@ import asyncio
 from datetime import datetime, timezone
 import re
 from io import BytesIO
+from decimal import Decimal
 from typing import Annotated, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,10 +23,20 @@ from app.database import get_db
 from app.dependencies.auth import get_current_user
 from app.models.audit import AuditAction
 from app.models.reconciliation import MatchResult, ReconciliationSession, category_for_status
+from app.models.tenant import Tenant
 from app.models.user import User
-from app.schemas.report import ALL_REPORT_SECTIONS, ReportGenerateRequest, ReportJobResponse, ReportSection
+from app.schemas.report import (
+    ALL_REPORT_SECTIONS,
+    ReportGenerateRequest,
+    ReportJobResponse,
+    ReportSection,
+    SupplierFollowUpItemOut,
+    SupplierFollowUpList,
+    SupplierFollowUpOut,
+)
 from app.services.audit_service import client_ip, write_audit_log
 from app.services.reporting.excel_generator import generate_reconciliation_report
+from app.services.reporting.supplier_followup import build_followup_workbook, build_followups, email_text
 from app.services.session_service import compute_session_summary, get_session_or_404
 
 router = APIRouter()
@@ -157,4 +168,111 @@ async def download_report(
             "Content-Disposition": f'attachment; filename="{filename}"',
             "Cache-Control": "no-store",
         },
+    )
+
+
+# ─── Supplier follow-up statements ──────────────────────────────────────────────────────
+
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+           "September", "October", "November", "December")
+
+
+async def _followup_context(session: ReconciliationSession, user: User, db: AsyncSession):
+    matches = (
+        await db.execute(
+            select(MatchResult)
+            .options(selectinload(MatchResult.pr_record), selectinload(MatchResult.gstr2b_record))
+            .where(MatchResult.session_id == session.id, MatchResult.tenant_id == user.tenant_id)
+        )
+    ).scalars().all()
+    firm = (await db.execute(select(Tenant.name).where(Tenant.id == user.tenant_id))).scalar_one()
+    meta = {
+        "client_name": session.client_name or "our client",
+        "client_gstin": session.client_gstin,
+        "period_label": f"{_MONTHS[session.period_month - 1]} {session.period_year}",
+        "firm_name": firm,
+    }
+    return build_followups(matches), meta
+
+
+@router.get(
+    "/sessions/{session_id}/supplier-followups",
+    response_model=SupplierFollowUpList,
+    summary="Open items to raise with each supplier",
+)
+async def list_supplier_followups(
+    session_id: UUID,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> SupplierFollowUpList:
+    """Per supplier: documents missing from GSTR-2B, reported with different values, or not in
+    the books, plus a ready-to-send email text. Items a reviewer accepted are left out."""
+    session = await get_session_or_404(db, session_id, current_user.tenant_id)
+    suppliers, meta = await _followup_context(session, current_user, db)
+    out = []
+    for s in suppliers:
+        subject, body = email_text(
+            s, client_name=meta["client_name"], client_gstin=meta["client_gstin"],
+            period_label=meta["period_label"], firm_name=meta["firm_name"],
+        )
+        out.append(SupplierFollowUpOut(
+            supplier_gstin=s.supplier_gstin,
+            supplier_name=s.supplier_name,
+            missing_in_2b=s.count("missing_in_2b"),
+            value_mismatch=s.count("value_mismatch"),
+            not_in_books=s.count("not_in_books"),
+            tax_at_stake=s.total_tax_at_stake.quantize(Decimal("0.01")),
+            email_subject=subject,
+            email_body=body,
+            items=[SupplierFollowUpItemOut(**i.__dict__) for i in s.items],
+        ))
+    return SupplierFollowUpList(
+        client_name=session.client_name,
+        client_gstin=session.client_gstin,
+        period_label=meta["period_label"],
+        suppliers=out,
+    )
+
+
+@router.get("/sessions/{session_id}/supplier-followups/download", summary="Download supplier follow-up workbook")
+async def download_supplier_followups(
+    session_id: UUID,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    request: Request,
+    gstin: Optional[str] = Query(None, max_length=15, description="Only this supplier (one sheet)"),
+):
+    """Excel workbook: an index plus one sheet per supplier (or just the one supplier)."""
+    session = await get_session_or_404(db, session_id, current_user.tenant_id)
+    suppliers, meta = await _followup_context(session, current_user, db)
+    if gstin:
+        wanted = gstin.strip().upper()
+        suppliers = [s for s in suppliers if s.supplier_gstin == wanted]
+        if not suppliers:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No open items for this supplier")
+
+    data = await asyncio.to_thread(build_followup_workbook, suppliers, meta)
+    await write_audit_log(
+        db,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        action=AuditAction.REPORT_GENERATED,
+        entity_type="SupplierFollowUp",
+        session_id=session.id,
+        new_value={"format": "xlsx", "suppliers": len(suppliers), "gstin": gstin, "size_bytes": len(data)},
+        ip_address=client_ip(request),
+    )
+    await db.commit()
+
+    client_slug = re.sub(r"[^A-Za-z0-9]+", "_", session.client_name or "").strip("_")[:40]
+    scope = f"_{suppliers[0].supplier_gstin}" if gstin else ""
+    filename = (
+        f"Supplier_Followup_{client_slug + '_' if client_slug else ''}"
+        f"{session.period_year}_{session.period_month:02d}{scope}.xlsx"
+    )
+    return StreamingResponse(
+        BytesIO(data),
+        media_type=XLSX_MEDIA_TYPE,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
     )
