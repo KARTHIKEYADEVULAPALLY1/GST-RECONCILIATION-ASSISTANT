@@ -288,3 +288,54 @@ def test_negative_tolerance_rejected():
 )
 def test_classify_document_type(number, doc_type, taxable, expected):
     assert classify_document_type(number, doc_type, taxable) == expected
+
+
+# ─── GSTIN check digit & export date formats ───────────────────────────────────────────
+
+from app.services.ingestion.normalizer import gstin_checksum_valid, parse_date  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "gstin, expected",
+    [
+        ("27AAPFU0939F1ZV", True),
+        ("27aapfu0939f1zv", True),   # case-insensitive
+        ("27AAPFU0939F1ZW", False),  # last character altered
+        ("27AAPFU0939F1Z", False),   # wrong length
+        ("", False),
+        (None, False),
+    ],
+)
+def test_gstin_checksum(gstin, expected):
+    assert gstin_checksum_valid(gstin) is expected
+
+
+def test_checksum_failure_is_a_warning_not_a_rejection():
+    record = {
+        "row_number": 2, "supplier_gstin": "27AAPFU0939F1ZW", "invoice_number": "A",
+        "invoice_number_normalized": "A", "taxable_value": Decimal("100"), "igst": Decimal("18"),
+        "cgst": Decimal("0"), "sgst": Decimal("0"), "cess": Decimal("0"), "total_tax": Decimal("18"),
+        "invoice_date": date(2024, 4, 1),
+    }
+    findings = [w for w in validate_pr_records([record]) if w.field == "supplier_gstin"]
+    assert len(findings) == 1
+    assert findings[0].severity == "warning" and "check digit" in findings[0].message
+    # The row still parses and imports.
+    csv_text = "GSTIN,Invoice No,Taxable Value\n27AAPFU0939F1ZW,A-1,100\n"
+    assert len(parse_pr_file(csv_text.encode(), "pr.csv").records) == 1
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("2024-04-15 00:00:00", date(2024, 4, 15)),     # CSV export of an Excel date cell
+        ("2024-04-15T00:00:00.000", date(2024, 4, 15)),
+        ("15.04.2024", date(2024, 4, 15)),
+        ("15/04/24", date(2024, 4, 15)),
+        ("15-Apr-24", date(2024, 4, 15)),
+        ("15/04/2024", date(2024, 4, 15)),              # day-first still wins
+        ("not a date", None),
+    ],
+)
+def test_parse_date_export_formats(raw, expected):
+    assert parse_date(raw) == expected

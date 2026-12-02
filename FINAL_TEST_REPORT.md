@@ -1,4 +1,4 @@
-# GST Reconciliation Assistant — Test Report (v2.0.0)
+# GST Reconciliation Assistant — Test Report (v2.0.1)
 
 **Date:** 2 December 2026 · **Environment:** Linux, Python 3.13 (CI: 3.12), Node.js 22, PostgreSQL 16, Docker Engine 29
 
@@ -9,17 +9,18 @@
 | `test_normalizer.py` — GSTIN, invoice numbers, dates, Decimal conversion | 41 | ✅ | ✅ |
 | `test_matching_engine.py` — exact, mismatch, PR/2B-only, duplicates, tolerance, rounding | 11 | ✅ | ✅ |
 | `test_ingestion.py` — Excel/CSV parsing, errors, required columns | 6 | ✅ | ✅ |
-| `test_gst_domain.py` — portal GSTR-2B layout (B2B + B2B-CDNR, two-row headers), CESS, Indian number formats, no silent row drops, credit/debit-note keying and sign handling, tax-head and cess mismatches, tolerance boundaries, document classifier | 37 | ✅ | ✅ |
-| `test_security.py` — production config guards, security headers, tenant self-registration off, generic + throttled login, tampered/inactive tokens, Viewer/Reviewer RBAC, cross-tenant isolation | 17 | ✅ | ✅ |
+| `test_gst_domain.py` — portal GSTR-2B layout (B2B + B2B-CDNR, two-row headers), CESS, Indian number formats, no silent row drops, credit/debit-note keying and sign handling, tax-head and cess mismatches, tolerance boundaries, document classifier, GSTIN check digit (warning only), export date formats | 51 | ✅ | ✅ |
+| `test_security.py` — production config guards, security headers, tenant self-registration off, generic + throttled login, tampered/inactive tokens, Viewer/Reviewer RBAC, cross-tenant isolation | 18 | ✅ | ✅ |
 | `test_workflow.py` — upload import report, size/type limits, tax-exposure summary, ordering & filters, review persistence & undo, re-upload invalidation, sign-off lock / re-open, manual-link safety, fresh reports with section selection, period uniqueness & audited delete | 11 | ✅ | ✅ |
 | `test_api.py` — full end-to-end workflow | 1 | ✅ | ✅ |
 | `test_review_summary.py` — category preservation across reviews | 1 | ✅ | ✅ |
-| **Total** | **126** | **126 passed** | **126 passed** |
+| **Total** | **140** | **140 passed** | **140 passed** |
 
 Other checks:
 
 | Check | Result |
 |---|---|
+| Repeated runs (stability) | ✅ 140 passed ×3, no flaky tests |
 | `ruff check . --select F,E9,B` | ✅ clean |
 | `alembic upgrade head` → `alembic check` → `downgrade base` → `upgrade head` (PostgreSQL 16) | ✅ no drift, reversible |
 | Migration `0002` back-fill of `original_status` for already-reviewed rows | ✅ verified on seeded data |

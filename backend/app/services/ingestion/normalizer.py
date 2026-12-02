@@ -11,6 +11,12 @@ from typing import Any, Optional
 # 1 entity numeric/alphabetic char + 1 default 'Z' + 1 checksum character
 GSTIN_PATTERN = re.compile(r'^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$')
 
+_GSTIN_CHARSET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+# Trailing time component on textual dates, e.g. "2024-04-15 00:00:00" (CSV export of an
+# Excel date cell) or "2024-04-15T00:00:00".
+_TIME_SUFFIX = re.compile(r'[ T]\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?$')
+
 # 2 decimal places quantization constant
 QUANTIZE_2DP = Decimal('0.01')
 
@@ -44,6 +50,22 @@ def validate_gstin(gstin: Any) -> bool:
     return bool(GSTIN_PATTERN.match(str(gstin).strip().upper()))
 
 
+def gstin_checksum_valid(gstin: Any) -> bool:
+    """Verify the 15th (check) character of a format-valid GSTIN (GSTN mod-36 algorithm).
+
+    Callers should treat a failure as a *warning* (likely typo), not a rejection:
+    sample/legacy GSTINs that circulate in real files often fail the check digit.
+    """
+    value = str(gstin or "").strip().upper()
+    if not GSTIN_PATTERN.match(value):
+        return False
+    total = 0
+    for idx, char in enumerate(value[:14]):
+        product = _GSTIN_CHARSET.index(char) * (2 if idx % 2 else 1)
+        total += product // 36 + product % 36
+    return _GSTIN_CHARSET[(36 - total % 36) % 36] == value[14]
+
+
 def parse_date(raw: Any) -> Optional[date]:
     """Parse dates in DD/MM/YYYY, DD-MM-YYYY, YYYY-MM-DD, or Excel serial number format.
 
@@ -74,17 +96,23 @@ def parse_date(raw: Any) -> Optional[date]:
     if isinstance(raw, date):
         return raw
 
-    raw_str = str(raw).strip()
+    raw_str = _TIME_SUFFIX.sub('', str(raw).strip())
     if not raw_str:
         return None
 
+    # Day-first Indian formats are tried before the US fallback; four-digit years before two.
     formats = (
         '%d/%m/%Y',
         '%d-%m-%Y',
+        '%d.%m.%Y',
         '%Y-%m-%d',
         '%d %b %Y',
         '%d-%b-%Y',
         '%Y/%m/%d',
+        '%d/%m/%y',
+        '%d-%m-%y',
+        '%d.%m.%y',
+        '%d-%b-%y',
         '%m/%d/%Y',
     )
     for fmt in formats:

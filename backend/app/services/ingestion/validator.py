@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal
 
-from app.services.ingestion.normalizer import validate_gstin
+from app.services.ingestion.normalizer import gstin_checksum_valid, validate_gstin
 from app.services.matching.classifier import classify_document_type
 
 ROUNDING_TOLERANCE = Decimal("0.02")
@@ -84,6 +84,11 @@ def _validate(records: list[dict[str, Any]], source_label: str) -> list[Validati
         gstin = r.get("supplier_gstin", "")
         if not validate_gstin(gstin):
             add("supplier_gstin", f"Supplier GSTIN '{gstin}' is invalid", "error")
+        elif not gstin_checksum_valid(gstin):
+            add(
+                "supplier_gstin",
+                f"Supplier GSTIN '{gstin}' fails the GSTIN check digit — possible typo; verify with the supplier",
+            )
 
         if "invoice_date" in r and r.get("invoice_date") is None:
             add("invoice_date", "Invoice date missing or not recognised")

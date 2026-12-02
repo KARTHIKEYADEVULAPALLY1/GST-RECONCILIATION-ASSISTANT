@@ -114,3 +114,10 @@
 - [x] Migration `0002` with back-fill; 126 tests passing on SQLite and PostgreSQL 16
 
 > Note: the sample `.xlsx` files mentioned in Phase 3 were never committed (`*.xlsx` is git-ignored); tests build their workbooks in memory.
+
+## Phase 5: Final polish (v2.0.1)
+- [x] Re-checked hygiene: clean tree, no tracked secrets/artifacts/tooling leftovers; `.gitignore` covers `*.patch` / `*.bundle`
+- [x] GSTIN check digit verified (GSTN mod-36) as a non-blocking validation warning
+- [x] Date parsing for CSV-exported datetimes (`2024-04-15 00:00:00`), `dd.mm.yyyy` and two-digit years
+- [x] Verified (no change needed): portal headers, merged cells, workbooks with wrong declared dimensions
+- [x] 140 tests passing on SQLite and PostgreSQL 16; frontend type-check/build clean

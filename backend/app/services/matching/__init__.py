@@ -1,4 +1,4 @@
-"""Matching engine package: exact/fuzzy matching, decimal arithmetic, and document classification."""
+"""Matching engine package: deterministic Level-1 matching, decimal arithmetic, and document classification."""
 
 from app.services.matching.decimal_utils import (
     QUANTIZE_2DP,
