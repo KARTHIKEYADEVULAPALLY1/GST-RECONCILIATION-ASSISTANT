@@ -141,7 +141,7 @@ function buildUrl(path: string): string {
 
 /** Expired or revoked token: clear the session and send the user to the login page. */
 function handleUnauthorized(path: string) {
-  if (path.includes('/auth/token') || path.includes('/auth/login')) return;
+  if (/\/auth\/(token|login|reset-password|verify-email|forgot-password)/.test(path)) return;
   const { isAuthenticated, logout } = useAuthStore.getState();
   if (isAuthenticated) {
     logout();
@@ -280,9 +280,20 @@ export const authApi = {
   register: (data: { firm_name: string; firm_gstin?: string; full_name: string; email: string; password: string }) =>
     request<TokenResponse>('/api/auth/register', { method: 'POST', body: JSON.stringify(data) }),
   options: () => request<{ self_registration: boolean }>('/api/auth/options'),
+  forgotPassword: (email: string) =>
+    request<{ message: string }>('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email: email.trim() }) }),
+  resetPassword: (token: string, newPassword: string) =>
+    request<TokenResponse>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ token, new_password: newPassword }),
+    }),
+  verifyEmail: (token: string) =>
+    request<{ message: string }>('/api/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) }),
+  resendVerification: () => request<{ message: string }>('/api/auth/resend-verification', { method: 'POST' }),
   me: () => request<User>('/api/auth/me'),
+  /** Returns a fresh token: every other signed-in session is signed out. */
   changePassword: (currentPassword: string, newPassword: string) =>
-    request<{ message: string }>('/api/auth/change-password', {
+    request<TokenResponse>('/api/auth/change-password', {
       method: 'POST',
       body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
     }),

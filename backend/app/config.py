@@ -8,10 +8,10 @@ import json
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 
 DEFAULT_SECRET_KEY = "change-this-in-production-use-32-char-min"
 DEFAULT_DB_PASSWORD = "gst_pass"
@@ -59,6 +59,29 @@ class Settings(BaseSettings):
     ALLOW_TENANT_SELF_REGISTRATION: bool | None = None
     # Sign-up attempts allowed per client IP per hour.
     SIGNUP_MAX_PER_HOUR: int = 5
+    # "Forgot password" requests allowed per client IP + email per hour.
+    PASSWORD_RESET_MAX_PER_HOUR: int = 5
+    PASSWORD_RESET_TOKEN_MINUTES: int = 60
+    EMAIL_VERIFY_TOKEN_HOURS: int = 48
+
+    # ── Email ──
+    # Public URL of the web app, used in links inside emails (reset / verify).
+    # Defaults to the first ALLOWED_ORIGINS entry.
+    APP_BASE_URL: str | None = None
+    # smtp | console | memory. Unset: "smtp" when SMTP_HOST is set, otherwise "console"
+    # (emails are written to the backend log — handy in development).
+    EMAIL_BACKEND: Literal["smtp", "console", "memory"] | None = None
+    SMTP_HOST: str | None = None
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str | None = None
+    SMTP_PASSWORD: str | None = None
+    # starttls (port 587) | ssl (port 465) | none
+    SMTP_SECURITY: Literal["starttls", "ssl", "none"] = "starttls"
+    EMAIL_FROM: str = "GST Reconciliation Assistant <no-reply@localhost>"
+
+    # Optional error monitoring (Sentry). Leave unset to disable.
+    SENTRY_DSN: str | None = None
+    SENTRY_TRACES_SAMPLE_RATE: float = Field(default=0.0, ge=0.0, le=1.0)
 
     APP_NAME: str = "GST Reconciliation Assistant"
     DEBUG: bool = False
@@ -88,6 +111,17 @@ class Settings(BaseSettings):
         if self.ALLOW_TENANT_SELF_REGISTRATION is not None:
             return self.ALLOW_TENANT_SELF_REGISTRATION
         return not self.is_production
+
+    @property
+    def email_backend(self) -> str:
+        if self.EMAIL_BACKEND:
+            return self.EMAIL_BACKEND
+        return "smtp" if self.SMTP_HOST else "console"
+
+    @property
+    def app_base_url(self) -> str:
+        base = self.APP_BASE_URL or (self.ALLOWED_ORIGINS[0] if self.ALLOWED_ORIGINS else "http://localhost:5173")
+        return base.rstrip("/")
 
     @property
     def api_docs_enabled(self) -> bool:

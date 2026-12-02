@@ -15,6 +15,7 @@ from app.models.reconciliation import (
     category_for_status,
 )
 from app.models.audit import AuditLog, AuditAction
+from app.models.auth_token import AuthToken
 
 __all__ = [
     "Tenant",
@@ -31,5 +32,6 @@ __all__ = [
     "CATEGORY_STATUSES",
     "category_for_status",
     "AuditLog",
+    "AuthToken",
     "AuditAction",
 ]

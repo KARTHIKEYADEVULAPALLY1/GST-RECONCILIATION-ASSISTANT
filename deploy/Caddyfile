@@ -1,0 +1,9 @@
+# HTTPS front door for docker-compose.https.yml. Caddy obtains and renews a free
+# Let's Encrypt / ZeroSSL certificate for DOMAIN automatically (ports 80 and 443 must
+# reach this server, and DOMAIN's DNS A/AAAA record must point at it).
+{$DOMAIN} {
+	encode gzip
+	header Strict-Transport-Security "max-age=31536000"
+	# Caddy replaces any X-Forwarded-For sent by the browser with the real client IP.
+	reverse_proxy frontend:80
+}

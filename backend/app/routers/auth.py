@@ -1,11 +1,11 @@
 """Authentication router: login, token issuance, user profile, and password rotation."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 from typing import Annotated
 from urllib.parse import parse_qs
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,9 +22,14 @@ from app.dependencies.auth import (
 from app.models.audit import AuditAction
 from app.models.tenant import Tenant
 from app.models.user import User, UserRole
+from app.models.auth_token import PURPOSE_PASSWORD_RESET, PURPOSE_VERIFY_EMAIL
 from app.schemas.auth import (
     AuthOptions,
     ChangePasswordRequest,
+    ForgotPasswordRequest,
+    MessageResponse,
+    ResetPasswordRequest,
+    VerifyEmailRequest,
     LoginRequest,
     RegisterRequest,
     TokenResponse,
@@ -32,7 +37,9 @@ from app.schemas.auth import (
 )
 from app.services.audit_service import client_ip, write_audit_log
 from app.services.ingestion.normalizer import validate_gstin
-from app.services.login_throttle import login_throttle, signup_throttle
+from app.services.account_tokens import issue_token, redeem_token, reset_email, verify_email
+from app.services.email import send_email
+from app.services.login_throttle import login_throttle, reset_throttle, signup_throttle
 
 router = APIRouter()
 
@@ -50,6 +57,7 @@ def _summary(user: User) -> UserSummary:
         full_name=user.full_name,
         role=user.role.value,
         tenant_id=user.tenant_id,
+        email_verified=user.email_verified_at is not None,
     )
 
 
@@ -168,6 +176,7 @@ async def auth_options() -> AuthOptions:
 async def register(
     payload: RegisterRequest,
     request: Request,
+    background: BackgroundTasks,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> TokenResponse:
     """Register a new firm (tenant) with the caller as its Admin, and sign them in.
@@ -228,8 +237,11 @@ async def register(
         new_value={"email": user.email, "role": user.role.value, "via": "self_registration", "firm": tenant.name},
         ip_address=ip,
     )
+    raw = await issue_token(db, user, PURPOSE_VERIFY_EMAIL, ip)
     await db.commit()
     await db.refresh(user)
+    subject, body = verify_email(user, tenant.name, raw)
+    background.add_task(send_email, user.email, subject, body)
     return _issue_token(user)
 
 
@@ -239,20 +251,25 @@ async def get_my_profile(current_user: Annotated[User, Depends(get_current_user)
     return _summary(current_user)
 
 
-@router.post("/change-password", summary="Update account password")
+@router.post("/change-password", response_model=TokenResponse, summary="Update account password")
 async def change_password(
     payload: ChangePasswordRequest,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     request: Request,
-):
-    """Change the current user's password after verifying the existing password."""
+) -> TokenResponse:
+    """Change the password after verifying the current one.
+
+    All existing sign-ins (other browsers/devices) are logged out; a fresh token for this
+    browser is returned.
+    """
     if not verify_password(payload.current_password, current_user.hashed_password):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password verification failed")
     if payload.current_password == payload.new_password:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="New password must differ from the current one")
 
     current_user.hashed_password = get_password_hash(payload.new_password)
+    current_user.password_changed_at = datetime.now(timezone.utc)
 
     await write_audit_log(
         db,
@@ -263,8 +280,123 @@ async def change_password(
         entity_type="User",
         entity_id=current_user.id,
         old_value={"action": "password_change_requested"},
-        new_value={"action": "password_changed"},
+        new_value={"action": "password_changed", "other_sessions_signed_out": True},
         ip_address=client_ip(request),
     )
     await db.commit()
-    return {"message": "Password updated successfully"}
+    return _issue_token(current_user)
+
+
+_FORGOT_REPLY = "If an account exists for this email, we have sent a link to reset the password. Check your inbox and spam folder."
+_INVALID_LINK = "This link is invalid or has expired. Please request a new one."
+
+
+@router.post("/forgot-password", response_model=MessageResponse, summary="Email a password-reset link")
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    background: BackgroundTasks,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> MessageResponse:
+    """Always gives the same answer, whether or not the email has an account. Emails are sent
+    after the response, so its timing doesn't reveal that either."""
+    email = payload.email.strip().lower()
+    ip = client_ip(request) or "unknown"
+    if reset_throttle.retry_after(ip, email):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many reset requests. Please try again later.",
+        )
+    reset_throttle.record_failure(ip, email)
+
+    rows = (
+        await db.execute(
+            select(User, Tenant.name)
+            .join(Tenant, Tenant.id == User.tenant_id)
+            .where(func.lower(User.email) == email, User.is_active.is_(True), Tenant.is_active.is_(True))
+        )
+    ).all()
+    for user, firm in rows:
+        raw = await issue_token(db, user, PURPOSE_PASSWORD_RESET, ip)
+        subject, body = reset_email(user, firm, raw)
+        background.add_task(send_email, user.email, subject, body)
+    await db.commit()
+    return MessageResponse(message=_FORGOT_REPLY)
+
+
+@router.post("/reset-password", response_model=TokenResponse, summary="Set a new password from an emailed link")
+async def reset_password(
+    payload: ResetPasswordRequest,
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> TokenResponse:
+    """Redeem a reset link: sets the new password, signs out every other session and signs in."""
+    user = await redeem_token(db, payload.token, PURPOSE_PASSWORD_RESET)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_INVALID_LINK)
+    user.hashed_password = get_password_hash(payload.new_password)
+    user.password_changed_at = datetime.now(timezone.utc)
+    # Receiving the reset email proves the address works.
+    if user.email_verified_at is None:
+        user.email_verified_at = user.password_changed_at
+    await write_audit_log(
+        db,
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        user_email=user.email,
+        action=AuditAction.USER_UPDATED,
+        entity_type="User",
+        entity_id=user.id,
+        new_value={"action": "password_reset_via_email", "other_sessions_signed_out": True},
+        ip_address=client_ip(request),
+    )
+    await db.commit()
+    login_throttle.reset(client_ip(request) or "unknown", user.email)
+    return _issue_token(user)
+
+
+@router.post("/verify-email", response_model=MessageResponse, summary="Confirm an email address from an emailed link")
+async def confirm_email(
+    payload: VerifyEmailRequest,
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> MessageResponse:
+    user = await redeem_token(db, payload.token, PURPOSE_VERIFY_EMAIL)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_INVALID_LINK)
+    if user.email_verified_at is None:
+        user.email_verified_at = datetime.now(timezone.utc)
+        await write_audit_log(
+            db,
+            tenant_id=user.tenant_id,
+            user_id=user.id,
+            user_email=user.email,
+            action=AuditAction.USER_UPDATED,
+            entity_type="User",
+            entity_id=user.id,
+            new_value={"action": "email_verified"},
+            ip_address=client_ip(request),
+        )
+    await db.commit()
+    return MessageResponse(message="Thank you, your email address is confirmed.")
+
+
+@router.post("/resend-verification", response_model=MessageResponse, summary="Send the confirmation email again")
+async def resend_verification(
+    request: Request,
+    background: BackgroundTasks,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> MessageResponse:
+    if current_user.email_verified_at is not None:
+        return MessageResponse(message="Your email address is already confirmed.")
+    ip = client_ip(request) or "unknown"
+    if reset_throttle.retry_after(ip, f"verify:{current_user.email}"):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Please wait before requesting another email.")
+    reset_throttle.record_failure(ip, f"verify:{current_user.email}")
+    firm = (await db.execute(select(Tenant.name).where(Tenant.id == current_user.tenant_id))).scalar_one()
+    raw = await issue_token(db, current_user, PURPOSE_VERIFY_EMAIL, ip)
+    await db.commit()
+    subject, body = verify_email(current_user, firm, raw)
+    background.add_task(send_email, current_user.email, subject, body)
+    return MessageResponse(message=f"We have sent a new confirmation link to {current_user.email}.")

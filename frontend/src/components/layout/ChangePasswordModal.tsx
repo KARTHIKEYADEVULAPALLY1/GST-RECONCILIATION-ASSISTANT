@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { KeyRound, X } from 'lucide-react';
 import { authApi, extractErrorMessage } from '../../api/client';
 import { useToast } from '../ui/Toast';
+import { useAuthStore } from '../../store/authStore';
 import PasswordInput from '../ui/PasswordInput';
 
 interface ChangePasswordModalProps {
@@ -15,6 +16,7 @@ export default function ChangePasswordModal({ onClose }: ChangePasswordModalProp
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const setToken = useAuthStore((s) => s.setToken);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -25,8 +27,9 @@ export default function ChangePasswordModal({ onClose }: ChangePasswordModalProp
     }
     setSaving(true);
     try {
-      await authApi.changePassword(current, next);
-      success('Your password has been changed.', 'Password updated');
+      const res = await authApi.changePassword(current, next);
+      setToken(res.access_token); // keep this browser signed in; others are signed out
+      success('Your password has been changed. Other devices have been signed out.', 'Password updated');
       onClose();
     } catch (err) {
       setError(extractErrorMessage(err).message.replace(/^\[HTTP \d+\]\s*/, ''));

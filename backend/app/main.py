@@ -24,8 +24,32 @@ logging.basicConfig(
 logger = logging.getLogger("app")
 
 
+def init_error_monitoring() -> bool:
+    """Send unhandled errors to Sentry when SENTRY_DSN is set; otherwise do nothing.
+
+    Uploaded files hold clients' invoice data, so request bodies, local variables and
+    user details are never sent: only the error type, message and stack trace.
+    """
+    if not settings.SENTRY_DSN:
+        return False
+    import sentry_sdk
+
+    sentry_sdk.init(
+        dsn=settings.SENTRY_DSN,
+        environment=settings.ENVIRONMENT,
+        release=f"gst-reconciliation@{APP_VERSION}",
+        send_default_pii=False,
+        include_local_variables=False,
+        max_request_body_size="never",
+        traces_sample_rate=settings.SENTRY_TRACES_SAMPLE_RATE,
+    )
+    logger.info("Error monitoring enabled (Sentry).")
+    return True
+
+
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application instance."""
+    init_error_monitoring()
     docs = settings.api_docs_enabled
     application = FastAPI(
         title=settings.APP_NAME,

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ShieldCheck, Mail, AlertCircle, ArrowRight, Building2, User as UserIcon, Hash, Info } from 'lucide-react';
 import clsx from 'clsx';
 import { authApi, extractErrorMessage } from '../api/client';
@@ -191,7 +191,14 @@ export default function LoginPage() {
             </div>
 
             <div>
-              <label htmlFor="password" className={labelClass}>Password</label>
+              <div className="flex items-center justify-between">
+                <label htmlFor="password" className={labelClass}>Password</label>
+                {!isSignup && (
+                  <Link to="/forgot-password" className="text-xs text-blue-600 font-semibold hover:underline mb-1.5">
+                    Forgot password?
+                  </Link>
+                )}
+              </div>
               <PasswordInput id="password" required minLength={isSignup ? 8 : 1} maxLength={128} value={password}
                 onChange={(e) => setPassword(e.target.value)} placeholder={isSignup ? 'At least 8 characters' : 'Your password'}
                 autoComplete={isSignup ? 'new-password' : 'current-password'} />

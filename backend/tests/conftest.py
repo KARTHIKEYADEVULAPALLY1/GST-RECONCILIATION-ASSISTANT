@@ -6,6 +6,7 @@ from uuid import UUID
 
 os.environ.setdefault("ENVIRONMENT", "test")
 os.environ.setdefault("BCRYPT_ROUNDS", "4")  # fast hashing in tests only
+os.environ.setdefault("EMAIL_BACKEND", "memory")  # capture emails instead of sending
 
 import openpyxl
 import pytest
@@ -19,18 +20,20 @@ from app.dependencies.auth import get_password_hash
 from app.main import app
 from app.models.tenant import Tenant
 from app.models.user import User, UserRole
-from app.services.login_throttle import login_throttle, signup_throttle
+from app.services import email as email_service
+from app.services.login_throttle import login_throttle, reset_throttle, signup_throttle
 
 
 @pytest.fixture(autouse=True)
 def _test_settings(monkeypatch):
     """Tests that exercise onboarding rely on tenant self-registration; reset login throttling."""
     monkeypatch.setattr(settings, "ALLOW_TENANT_SELF_REGISTRATION", True)
-    login_throttle.clear()
-    signup_throttle.clear()
+    for throttle in (login_throttle, signup_throttle, reset_throttle):
+        throttle.clear()
+    email_service.outbox.clear()
     yield
-    login_throttle.clear()
-    signup_throttle.clear()
+    for throttle in (login_throttle, signup_throttle, reset_throttle):
+        throttle.clear()
 
 
 @pytest_asyncio.fixture(scope="function")

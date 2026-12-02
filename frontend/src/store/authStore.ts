@@ -7,6 +7,8 @@ interface AuthStore {
   accessToken: string | null;
   isAuthenticated: boolean;
   login: (token: string, user: User) => void;
+  setUser: (user: User) => void;
+  setToken: (token: string) => void;
   logout: () => void;
 }
 
@@ -17,6 +19,8 @@ export const useAuthStore = create<AuthStore>()(
       accessToken: null,
       isAuthenticated: false,
       login: (token, user) => set({ accessToken: token, user, isAuthenticated: true }),
+      setUser: (user) => set({ user }),
+      setToken: (token) => set({ accessToken: token }),
       logout: () => {
         set({ accessToken: null, user: null, isAuthenticated: false });
       },
