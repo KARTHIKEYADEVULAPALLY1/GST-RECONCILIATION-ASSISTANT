@@ -59,3 +59,9 @@ login_throttle = LoginThrottle(
     max_attempts=settings.LOGIN_MAX_FAILED_ATTEMPTS,
     window_seconds=settings.LOGIN_LOCKOUT_MINUTES * 60,
 )
+
+# Every sign-up attempt (successful or not) counts, per client IP, over one hour.
+signup_throttle = LoginThrottle(
+    max_attempts=settings.SIGNUP_MAX_PER_HOUR,
+    window_seconds=3600,
+)

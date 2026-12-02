@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.1.0"
 
 DEFAULT_SECRET_KEY = "change-this-in-production-use-32-char-min"
 DEFAULT_DB_PASSWORD = "gst_pass"
@@ -53,9 +53,12 @@ class Settings(BaseSettings):
         "http://localhost:3000",
     ]
 
-    # Self-service tenant provisioning via POST /api/tenants. Off by default; use
-    # `python scripts/seed.py` (or an operator-only path) to create tenants instead.
-    ALLOW_TENANT_SELF_REGISTRATION: bool = False
+    # Public "Create account" (sign-up): registers a NEW firm with the caller as its Admin.
+    # Unset = on outside production, off in production; set true/false to force it.
+    # Staff of an existing firm are always added by that firm's Admin (Team page).
+    ALLOW_TENANT_SELF_REGISTRATION: bool | None = None
+    # Sign-up attempts allowed per client IP per hour.
+    SIGNUP_MAX_PER_HOUR: int = 5
 
     APP_NAME: str = "GST Reconciliation Assistant"
     DEBUG: bool = False
@@ -79,6 +82,12 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.ENVIRONMENT == "production"
+
+    @property
+    def self_registration_enabled(self) -> bool:
+        if self.ALLOW_TENANT_SELF_REGISTRATION is not None:
+            return self.ALLOW_TENANT_SELF_REGISTRATION
+        return not self.is_production
 
     @property
     def api_docs_enabled(self) -> bool:

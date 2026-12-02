@@ -19,7 +19,7 @@ from app.dependencies.auth import get_password_hash
 from app.main import app
 from app.models.tenant import Tenant
 from app.models.user import User, UserRole
-from app.services.login_throttle import login_throttle
+from app.services.login_throttle import login_throttle, signup_throttle
 
 
 @pytest.fixture(autouse=True)
@@ -27,8 +27,10 @@ def _test_settings(monkeypatch):
     """Tests that exercise onboarding rely on tenant self-registration; reset login throttling."""
     monkeypatch.setattr(settings, "ALLOW_TENANT_SELF_REGISTRATION", True)
     login_throttle.clear()
+    signup_throttle.clear()
     yield
     login_throttle.clear()
+    signup_throttle.clear()
 
 
 @pytest_asyncio.fixture(scope="function")

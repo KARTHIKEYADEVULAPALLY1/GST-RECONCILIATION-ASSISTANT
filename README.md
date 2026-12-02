@@ -64,7 +64,6 @@ Prerequisite: Docker Desktop, or Docker Engine with Compose v2.24 or later.
 ```bash
 cp .env.example .env               # optional for development; defaults work as they are
 docker compose up --build          # PostgreSQL + API (hot reload) + Vite dev server
-docker compose exec backend python scripts/seed.py
 ```
 
 | What | Where |
@@ -75,7 +74,15 @@ docker compose exec backend python scripts/seed.py
 
 Migrations run automatically when the backend container starts.
 
-The seed creates the tenant **Demo CA Firm** with these demo users (development only):
+### Accounts
+
+- **Create account** on the login page registers a **new firm** with you as its Admin and signs you in.
+- **Staff of an existing firm** can't sign themselves up to it. The firm's Admin adds them on the **Team** page with a temporary password, and they change it with the key icon (*Change password*) in the sidebar.
+- Every password field has a show/hide (eye) toggle. The login page shows no demo credentials.
+
+Sign-up is on by default in development and off in production. Set `ALLOW_TENANT_SELF_REGISTRATION=true` or `false` in `.env` to override it.
+
+Optional demo data for local testing: `docker compose exec backend python scripts/seed.py` creates the firm **Demo CA Firm** with these users (development only):
 
 | Email | Password | Role |
 |---|---|---|
@@ -109,7 +116,7 @@ docker compose -f docker-compose.prod.yml exec \
   - bcrypt cost is below 12.
 
   Swagger is turned off in production (set `ENABLE_API_DOCS=true` to override).
-- Tenant self-registration (`POST /api/tenants/`) is off. Create firms with `scripts/seed.py`.
+- Sign-up (*Create account*) is off in production unless you set `ALLOW_TENANT_SELF_REGISTRATION=true`. It is throttled to `SIGNUP_MAX_PER_HOUR` attempts per IP. With sign-up off, create firms with `scripts/seed.py`.
 - Login is throttled after `LOGIN_MAX_FAILED_ATTEMPTS` failures per IP + email. The counter is per process, so if you run several replicas, add rate limiting at the proxy as well.
 
 ## Local development (without Docker)

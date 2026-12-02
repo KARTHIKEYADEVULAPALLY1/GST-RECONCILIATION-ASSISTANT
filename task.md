@@ -121,3 +121,9 @@
 - [x] Date parsing for CSV-exported datetimes (`2024-04-15 00:00:00`), `dd.mm.yyyy` and two-digit years
 - [x] Verified (no change needed): portal headers, merged cells, workbooks with wrong declared dimensions
 - [x] 140 tests passing on SQLite and PostgreSQL 16; frontend type-check/build clean
+
+## Phase 6: Accounts & access (v2.1.0)
+- [x] Create account (new firm + first Admin), throttled, duplicate-email safe, environment-aware default
+- [x] Team page (add member, change role, deactivate) and Change password dialog
+- [x] Eye toggle on password fields; demo credentials removed from the login page
+- [x] 147 backend tests; browser test of sign-up → team → member login → password change

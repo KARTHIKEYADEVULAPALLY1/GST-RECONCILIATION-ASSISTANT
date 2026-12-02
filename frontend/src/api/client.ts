@@ -1,6 +1,9 @@
 import { useAuthStore } from '../store/authStore';
 import type {
   User,
+  UserRole,
+  Tenant,
+  TeamMember,
   ReconciliationSession,
   MatchResult,
   SessionSummary,
@@ -254,18 +257,39 @@ async function toApiError(res: Response, url: string): Promise<ApiError> {
 }
 
 // Auth API
+type TokenResponse = { access_token: string; token_type: string; user: User };
+
 export const authApi = {
   login: (email: string, password: string) => {
     const form = new URLSearchParams();
     form.append('username', email.trim());
     form.append('password', password);
-    return request<{ access_token: string; token_type: string; user: User }>('/api/auth/token', {
+    return request<TokenResponse>('/api/auth/token', {
       method: 'POST',
       body: form.toString(),
       headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
     });
   },
+  /** Creates a new firm with the caller as its Admin and signs them in. */
+  register: (data: { firm_name: string; firm_gstin?: string; full_name: string; email: string; password: string }) =>
+    request<TokenResponse>('/api/auth/register', { method: 'POST', body: JSON.stringify(data) }),
+  options: () => request<{ self_registration: boolean }>('/api/auth/options'),
   me: () => request<User>('/api/auth/me'),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ message: string }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
+};
+
+// Firm (tenant) & team management
+export const teamApi = {
+  firm: () => request<Tenant>('/api/tenants/me'),
+  list: () => request<TeamMember[]>('/api/tenants/me/users'),
+  create: (data: { email: string; full_name: string; role: UserRole; password: string }) =>
+    request<TeamMember>('/api/tenants/me/users', { method: 'POST', body: JSON.stringify(data) }),
+  update: (userId: string, data: { role?: UserRole; is_active?: boolean; full_name?: string }) =>
+    request<TeamMember>(`/api/tenants/me/users/${userId}`, { method: 'PATCH', body: JSON.stringify(data) }),
 };
 
 // Sessions API
