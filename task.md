@@ -147,3 +147,8 @@
 - [x] Per-supplier grouping (missing in 2B / different values / not in books), tax at stake, email text, workbook (index + sheet per supplier), endpoints, audit
 - [x] Reports page section: expand, copy email, download all / one
 - [x] 180 tests on SQLite and PostgreSQL 16; browser test
+
+## Phase 11: IMS action list & carry-forward (v2.5.0)
+- [x] Recommendation rules (override, reverse charge, review decisions, matching result, earlier-month match) with warnings; reviewer overrides (audited); Excel export
+- [x] Carry-forward of earlier months' open items with s.16(4) deadline
+- [x] Migration 0004; 197 tests on SQLite and PostgreSQL 16; browser test

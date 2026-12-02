@@ -11,6 +11,7 @@ import {
   Lock,
   CheckCircle2,
   Unlock,
+  Inbox,
 } from 'lucide-react';
 import ReconciliationTable from '../components/review/ReconciliationTable';
 import ManualLinkModal from '../components/review/ManualLinkModal';
@@ -135,6 +136,13 @@ export default function ReviewPage() {
             >
               <FileSpreadsheet className="w-4 h-4 text-green-600" />
               <span>Generate Report</span>
+            </Link>
+            <Link
+              to={`/sessions/${sessionId}/ims`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 shadow-xs transition-colors"
+            >
+              <Inbox className="w-4 h-4 text-blue-600" />
+              <span>IMS Actions</span>
             </Link>
             <Link
               to={`/sessions/${sessionId}/audit`}

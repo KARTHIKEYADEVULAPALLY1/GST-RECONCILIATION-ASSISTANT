@@ -234,6 +234,13 @@ class GSTR2BRecord(UUIDPrimaryKeyMixin, Base):
     invoice_number_normalized: Mapped[str] = mapped_column(String(100), nullable=False)
     invoice_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     itc_availability: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Reviewer's explicit IMS decision (accept / reject / pending); NULL = use the recommendation.
+    ims_action: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    ims_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ims_updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    ims_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     document_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
     reverse_charge: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     place_of_supply: Mapped[str | None] = mapped_column(String(100), nullable=True)

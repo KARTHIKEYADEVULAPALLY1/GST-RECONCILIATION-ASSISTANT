@@ -40,6 +40,7 @@ class AuditAction(str, enum.Enum):
     MATCH_REVIEW_RESET = "match_review_reset"
     CLIENT_CREATED = "client_created"
     CLIENT_UPDATED = "client_updated"
+    IMS_ACTION_SET = "ims_action_set"
 
 
 class AuditLog(UUIDPrimaryKeyMixin, Base):

@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.5.0 — 2026-12-02
+
+### Added
+- **IMS action list** (`GET /api/ims/sessions/{id}`, `PATCH /api/ims/records/{id}`, `GET /api/ims/sessions/{id}/download`; *IMS Actions* page). Every GSTR-2B record gets a recommended IMS action, with a reason and its basis. The rules, in order:
+  - a reviewer override wins;
+  - reverse-charge documents are flagged *Not in IMS: check the portal*;
+  - then the review decision (Rejected → Reject, Accepted → Accept, a manual link with no difference → Accept, a manual link with a difference → Pending);
+  - then the matching result (matched → Accept, value mismatch / not in books / duplicate → Pending);
+  - a record not in this month's books that was recorded in an earlier month → Accept.
+
+  Warnings cover credit notes (Pending may be unavailable), *ITC not available* records, and the reminder that acceptance doesn't decide eligibility. Overrides are audited (`ims_action_set`) and blocked on locked sessions. The Excel export has Summary, Reject / Keep pending / Accept / Not in IMS sheets and Carried forward.
+- **Carry-forward** of a client's open "in books, not in GSTR-2B" items from earlier months:
+  - status *found in this month's GSTR-2B* or *missing for N months*;
+  - Section 16(4) deadline with days left or overdue;
+  - items reported in an intermediate month, or accepted by a reviewer, drop out.
+- Migration `0004`: IMS override columns on `gstr2b_records`; audit action `ims_action_set`.
+
+### Notes
+- The rules are based on public GSTN guidance and commentary at the time of writing (deemed acceptance of no-action records, restrictions on Pending for credit notes, the Section 16(4) time limit). How reverse-charge documents are treated in IMS couldn't be confirmed from a second source, so they're flagged for checking rather than excluded.
+
 ## 2.4.0 — 2026-12-02
 
 ### Added

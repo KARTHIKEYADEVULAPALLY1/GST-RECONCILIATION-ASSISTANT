@@ -16,6 +16,9 @@ import type {
   ValidationPreviewResponse,
   SuggestedMatchList,
   SupplierFollowUpList,
+  ImsActionList,
+  ImsAction,
+  ImsItem,
 } from '../types';
 
 const BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -433,6 +436,17 @@ export const reportsApi = {
       `/api/reports/sessions/${sessionId}/supplier-followups/download${gstin ? `?gstin=${encodeURIComponent(gstin)}` : ''}`,
       'Supplier_Followup.xlsx'
     ),
+};
+
+// IMS (Invoice Management System) action list — decision support only
+export const imsApi = {
+  get: (sessionId: string) => request<ImsActionList>(`/api/ims/sessions/${sessionId}`),
+  setAction: (recordId: string, action: ImsAction | null, note?: string) =>
+    request<ImsItem>(`/api/ims/records/${recordId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ action, note: note || null }),
+    }),
+  download: (sessionId: string) => downloadFile(`/api/ims/sessions/${sessionId}/download`, 'IMS_Actions.xlsx'),
 };
 
 // Audit API

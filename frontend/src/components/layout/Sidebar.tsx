@@ -14,6 +14,7 @@ import {
   Users,
   KeyRound,
   Briefcase,
+  Inbox,
 } from 'lucide-react';
 import ChangePasswordModal from './ChangePasswordModal';
 import { useAuthStore } from '../../store/authStore';
@@ -171,6 +172,21 @@ export default function Sidebar() {
               >
                 <FileSpreadsheet className="w-4 h-4 shrink-0" />
                 <span>Reports & Export</span>
+              </NavLink>
+
+              <NavLink
+                to={`/sessions/${currentSessionId}/ims`}
+                className={({ isActive }) =>
+                  clsx(
+                    'flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors',
+                    isActive
+                      ? 'bg-blue-600 text-white shadow-sm'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  )
+                }
+              >
+                <Inbox className="w-4 h-4 shrink-0" />
+                <span>IMS Actions</span>
               </NavLink>
 
               <NavLink

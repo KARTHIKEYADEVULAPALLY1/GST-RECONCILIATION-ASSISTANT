@@ -15,7 +15,7 @@ from app.middleware.error_handler import (
     validation_exception_handler,
 )
 from app.middleware.security_headers import SecurityHeadersMiddleware
-from app.routers import audit, auth, clients, reconciliations, reports, review, tenants
+from app.routers import audit, auth, clients, ims, reconciliations, reports, review, tenants
 
 logging.basicConfig(
     level=logging.DEBUG if settings.DEBUG else logging.INFO,
@@ -57,6 +57,7 @@ def create_app() -> FastAPI:
     application.include_router(review.router, prefix="/api/review", tags=["Review"])
     application.include_router(reports.router, prefix="/api/reports", tags=["Reports"])
     application.include_router(audit.router, prefix="/api/audit", tags=["Audit"])
+    application.include_router(ims.router, prefix="/api/ims", tags=["IMS"])
 
     @application.get("/api/health", tags=["Health"], summary="Liveness probe")
     async def health_check():
