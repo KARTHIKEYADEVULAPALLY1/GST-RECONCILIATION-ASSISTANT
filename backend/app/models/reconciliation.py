@@ -58,6 +58,31 @@ class MatchStatus(str, enum.Enum):
     MATCHED_WITH_TOLERANCE = "matched_with_tolerance"
 
 
+# Statuses written by reviewer actions (never produced by the matching engine itself).
+REVIEW_STATUSES: frozenset[MatchStatus] = frozenset({
+    MatchStatus.ACCEPTED_BY_REVIEWER,
+    MatchStatus.REJECTED_BY_REVIEWER,
+    MatchStatus.MANUALLY_LINKED,
+})
+
+# Reporting categories derived from the engine verdict (``MatchResult.original_status``).
+CATEGORY_STATUSES: dict[str, tuple[MatchStatus, ...]] = {
+    "matched": (MatchStatus.MATCHED, MatchStatus.MATCHED_WITH_TOLERANCE),
+    "amount_mismatch": (MatchStatus.AMOUNT_MISMATCH, MatchStatus.INVOICE_NO_MISMATCH),
+    "pr_only": (MatchStatus.PR_ONLY,),
+    "gstr2b_only": (MatchStatus.GSTR2B_ONLY,),
+    "duplicates": (MatchStatus.DUPLICATE_IN_PR, MatchStatus.DUPLICATE_IN_GSTR2B),
+}
+
+
+def category_for_status(status: "MatchStatus | None") -> str:
+    """Map an engine status to its reporting category ('matched', 'pr_only', ...)."""
+    for category, statuses in CATEGORY_STATUSES.items():
+        if status in statuses:
+            return category
+    return "matched"
+
+
 class ReconciliationSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Monthly GST reconciliation session for a tenant."""
 
@@ -86,6 +111,15 @@ class ReconciliationSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Rupee tolerance used by the most recent matching run (kept for audit/reporting).
+    match_tolerance: Mapped[Decimal | None] = mapped_column(Numeric(15, 2), nullable=True)
+    # Row-level rejections from the latest upload of each file (capped list of dicts).
+    pr_import_errors: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=True
+    )
+    gstr2b_import_errors: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=True
+    )
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "period_month", "period_year", name="uq_session_tenant_period"),
@@ -135,10 +169,12 @@ class PRRecord(UUIDPrimaryKeyMixin, Base):
     invoice_number: Mapped[str] = mapped_column(String(100), nullable=False)
     invoice_number_normalized: Mapped[str] = mapped_column(String(100), nullable=False)
     invoice_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    document_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
     taxable_value: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
     igst: Mapped[Decimal] = mapped_column(Numeric(15, 2), default=Decimal("0.00"), nullable=False)
     cgst: Mapped[Decimal] = mapped_column(Numeric(15, 2), default=Decimal("0.00"), nullable=False)
     sgst: Mapped[Decimal] = mapped_column(Numeric(15, 2), default=Decimal("0.00"), nullable=False)
+    cess: Mapped[Decimal] = mapped_column(Numeric(15, 2), default=Decimal("0.00"), nullable=False)
     total_tax: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
     raw_data: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB().with_variant(JSON, "sqlite"),
@@ -170,11 +206,14 @@ class GSTR2BRecord(UUIDPrimaryKeyMixin, Base):
         nullable=False,
         index=True,
     )
+    row_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_sheet: Mapped[str | None] = mapped_column(String(100), nullable=True)
     supplier_gstin: Mapped[str] = mapped_column(String(15), nullable=False)
     supplier_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     invoice_number: Mapped[str] = mapped_column(String(100), nullable=False)
     invoice_number_normalized: Mapped[str] = mapped_column(String(100), nullable=False)
     invoice_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    itc_availability: Mapped[str | None] = mapped_column(String(20), nullable=True)
     document_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
     reverse_charge: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     place_of_supply: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -182,6 +221,7 @@ class GSTR2BRecord(UUIDPrimaryKeyMixin, Base):
     igst: Mapped[Decimal] = mapped_column(Numeric(15, 2), default=Decimal("0.00"), nullable=False)
     cgst: Mapped[Decimal] = mapped_column(Numeric(15, 2), default=Decimal("0.00"), nullable=False)
     sgst: Mapped[Decimal] = mapped_column(Numeric(15, 2), default=Decimal("0.00"), nullable=False)
+    cess: Mapped[Decimal] = mapped_column(Numeric(15, 2), default=Decimal("0.00"), nullable=False)
     total_tax: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
     raw_data: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB().with_variant(JSON, "sqlite"),
@@ -229,6 +269,17 @@ class MatchResult(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         SQLEnum(MatchStatus, name="match_status", values_callable=lambda obj: [e.value for e in obj]),
         nullable=False,
     )
+    # Verdict produced by the matching engine. Unlike ``match_status`` it is never overwritten
+    # by reviewer actions, so summaries and report tabs keep each record in its true category.
+    original_status: Mapped[MatchStatus | None] = mapped_column(
+        SQLEnum(
+            MatchStatus,
+            name="match_status",
+            values_callable=lambda obj: [e.value for e in obj],
+            create_type=False,
+        ),
+        nullable=True,
+    )
     taxable_diff: Mapped[Decimal | None] = mapped_column(Numeric(15, 2), nullable=True)
     tax_diff: Mapped[Decimal | None] = mapped_column(Numeric(15, 2), nullable=True)
     mismatch_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -242,6 +293,7 @@ class MatchResult(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     __table_args__ = (
         Index("ix_match_results_session_status", "session_id", "match_status"),
+        Index("ix_match_results_session_original", "session_id", "original_status"),
     )
 
     session: Mapped["ReconciliationSession"] = relationship("ReconciliationSession", back_populates="match_results")

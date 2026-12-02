@@ -1,11 +1,9 @@
 """End-to-end API integration tests verifying full lifecycle workflows."""
 
 import io
-from decimal import Decimal
 import openpyxl
 import pytest
 
-from app.models.reconciliation import MatchStatus
 
 
 def make_excel_bytes(headers: list[str], rows: list[list]) -> bytes:

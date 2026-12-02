@@ -1,43 +1,60 @@
-"""Pytest fixtures and test database setup using SQLite async."""
+"""Pytest fixtures: isolated async SQLite database per test and an HTTPX client against the app."""
 
+import io
 import os
+from uuid import UUID
+
+os.environ.setdefault("ENVIRONMENT", "test")
+os.environ.setdefault("BCRYPT_ROUNDS", "4")  # fast hashing in tests only
+
+import openpyxl
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.config import settings
 from app.database import Base, get_db
+from app.dependencies.auth import get_password_hash
 from app.main import app
+from app.models.tenant import Tenant
+from app.models.user import User, UserRole
+from app.services.login_throttle import login_throttle
 
-TEST_DATABASE_URL = "sqlite+aiosqlite:///./test.db"
+
+@pytest.fixture(autouse=True)
+def _test_settings(monkeypatch):
+    """Tests that exercise onboarding rely on tenant self-registration; reset login throttling."""
+    monkeypatch.setattr(settings, "ALLOW_TENANT_SELF_REGISTRATION", True)
+    login_throttle.clear()
+    yield
+    login_throttle.clear()
 
 
 @pytest_asyncio.fixture(scope="function")
-async def db_session():
-    """Create fresh database tables before test and drop afterwards."""
-    engine = create_async_engine(TEST_DATABASE_URL, echo=False)
+async def db_session(tmp_path):
+    """Fresh schema per test: a per-test SQLite file by default, or the PostgreSQL database in
+    ``TEST_DATABASE_URL`` (tables are created and dropped around each test)."""
+    url = os.environ.get("TEST_DATABASE_URL") or f"sqlite+aiosqlite:///{tmp_path / 'test.db'}"
+    engine = create_async_engine(url, echo=False)
     async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
 
     session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
     async with session_factory() as session:
         yield session
 
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-
+    if "sqlite" not in url:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
     await engine.dispose()
-
-    if os.path.exists("./test.db"):
-        try:
-            os.remove("./test.db")
-        except OSError:
-            pass
 
 
 @pytest_asyncio.fixture(scope="function")
 async def client(db_session):
-    """Async test client with get_db dependency overridden."""
+    """Async test client with the get_db dependency overridden."""
+
     async def _get_test_db():
         yield db_session
 
@@ -45,3 +62,60 @@ async def client(db_session):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
     app.dependency_overrides.clear()
+
+
+# ─── Helpers shared by API tests ────────────────────────────────────────────────────────
+
+def make_excel_bytes(headers: list, rows: list[list], sheet_title: str | None = None) -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    if sheet_title:
+        ws.title = sheet_title
+    ws.append(headers)
+    for r in rows:
+        ws.append(r)
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
+async def create_tenant_with_user(
+    db: AsyncSession,
+    *,
+    tenant_name: str = "Test CA Firm",
+    email: str = "admin@test.com",
+    password: str = "AdminPass123!",
+    role: UserRole = UserRole.ADMIN,
+) -> tuple[Tenant, User]:
+    tenant = Tenant(name=tenant_name, is_active=True)
+    db.add(tenant)
+    await db.flush()
+    user = await add_user(db, tenant.id, email=email, password=password, role=role)
+    return tenant, user
+
+
+async def add_user(
+    db: AsyncSession,
+    tenant_id: UUID,
+    *,
+    email: str,
+    password: str = "Password123!",
+    role: UserRole = UserRole.REVIEWER,
+) -> User:
+    user = User(
+        tenant_id=tenant_id,
+        email=email,
+        hashed_password=get_password_hash(password),
+        full_name=email.split("@")[0].title(),
+        role=role,
+        is_active=True,
+    )
+    db.add(user)
+    await db.commit()
+    return user
+
+
+async def login(client: AsyncClient, email: str, password: str) -> dict[str, str]:
+    res = await client.post("/api/auth/login", json={"email": email, "password": password})
+    assert res.status_code == 200, res.text
+    return {"Authorization": f"Bearer {res.json()['access_token']}"}

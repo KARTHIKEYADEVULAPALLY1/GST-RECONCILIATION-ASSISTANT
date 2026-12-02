@@ -102,3 +102,15 @@
 - [x] Sample GST test datasets (`backend/tests/sample_purchase_register.xlsx` & `sample_gstr2b.xlsx`)
 - [x] Verification of generated Excel report (`backend/tests/sample_reconciliation_report.xlsx`)
 - [x] Live end-to-end container integration (PostgreSQL + FastAPI + React Vite running simultaneously)
+
+## Phase 4: Audit & Production Hardening (v2.0.0)
+- [x] Repository hygiene — removed AI-workflow kit (`.agent/`, `.agents/`, `.gemini/`, `.gsd/`, `adapters/`, root `scripts/`, `GSD-STYLE.md`, `PROJECT_RULES.md`, `model_capabilities.yaml`, `VERSION`), dead frontend/back-end aliases; `.gitignore` covers patches/bundles
+- [x] Security — production startup guards, PyJWT + bcrypt (dropped python-jose / passlib), login throttling + timing-safe errors, tenant self-registration off, security headers, admin user management with self-lockout protection, seed no longer resets passwords
+- [x] GST domain — portal GSTR-2B layout, CESS, credit/debit-note keying and sign handling, tax-head / cess / date checks, Indian number formats, ITC-availability flag, row-level import errors persisted
+- [x] Workflow — engine verdict preserved through review (`original_status`), pending-review queue, undo, sign-off lock / Admin re-open, safe manual links, re-upload invalidates stale results
+- [x] Performance — bulk inserts, SQL `GROUP BY` summaries, deterministic pagination, streaming (write-only) Excel export off the event loop, bounded upload reads, lazy-loaded frontend routes
+- [x] Reports — always fresh (removed unbounded in-memory cache), authenticated download, section selection, per-head amounts, reviewer-actions tab
+- [x] Ops — `docker-compose.prod.yml`, multi-stage frontend image with nginx, health/readiness probes, `.dockerignore`s, GitHub Actions CI (SQLite + PostgreSQL + migrations + frontend build)
+- [x] Migration `0002` with back-fill; 126 tests passing on SQLite and PostgreSQL 16
+
+> Note: the sample `.xlsx` files mentioned in Phase 3 were never committed (`*.xlsx` is git-ignored); tests build their workbooks in memory.

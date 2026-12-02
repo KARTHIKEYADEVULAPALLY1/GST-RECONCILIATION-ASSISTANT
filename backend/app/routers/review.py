@@ -1,4 +1,4 @@
-"""Reviewer workflow router for accepting, rejecting, and manually linking reconciliation records."""
+"""Reviewer workflow: accept, reject, reset and manually link reconciliation records."""
 
 from datetime import datetime, timezone
 from typing import Annotated
@@ -10,26 +10,79 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.database import get_db
-from app.dependencies.auth import require_reviewer_or_admin
+from app.dependencies.auth import get_current_user, require_reviewer_or_admin
 from app.models.audit import AuditAction
-from app.models.reconciliation import (
-    GSTR2BRecord,
-    MatchResult,
-    MatchStatus,
-    PRRecord,
-)
+from app.models.reconciliation import GSTR2BRecord, MatchResult, MatchStatus, PRRecord
 from app.models.user import User
-from app.routers.reconciliations import get_session_summary
 from app.schemas.reconciliation import (
     ManualLinkRequest,
     MatchResultResponse,
     ReviewActionRequest,
     SessionSummary,
 )
-from app.services.audit_service import write_audit_log
+from app.services.audit_service import client_ip, write_audit_log
 from app.services.matching.decimal_utils import compute_diff
+from app.services.session_service import compute_session_summary, ensure_editable, get_session_or_404
 
 router = APIRouter()
+
+
+async def _load_match(db: AsyncSession, match_id: UUID, user: User) -> MatchResult:
+    match_result = (
+        await db.execute(
+            select(MatchResult)
+            .options(selectinload(MatchResult.pr_record), selectinload(MatchResult.gstr2b_record))
+            .where(MatchResult.id == match_id, MatchResult.tenant_id == user.tenant_id)
+        )
+    ).scalar_one_or_none()
+    if match_result is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Match result not found")
+    session = await get_session_or_404(db, match_result.session_id, user.tenant_id)
+    ensure_editable(session)
+    return match_result
+
+
+async def _apply_review(
+    *,
+    match_id: UUID,
+    new_status: MatchStatus,
+    action: AuditAction,
+    payload: ReviewActionRequest,
+    current_user: User,
+    db: AsyncSession,
+    request: Request,
+) -> MatchResultResponse:
+    match_result = await _load_match(db, match_id, current_user)
+    old_values = {"match_status": match_result.match_status.value, "reviewer_note": match_result.reviewer_note}
+
+    if match_result.original_status is None:
+        # Rows created before original_status existed: preserve the engine verdict now.
+        match_result.original_status = match_result.match_status
+    match_result.match_status = new_status
+    match_result.reviewer_note = payload.reviewer_note
+    match_result.reviewed_by = current_user.id
+    match_result.reviewed_at = datetime.now(timezone.utc)
+
+    await write_audit_log(
+        db,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        action=action,
+        entity_type="MatchResult",
+        entity_id=match_result.id,
+        session_id=match_result.session_id,
+        old_value=old_values,
+        new_value={
+            "match_status": new_status.value,
+            "reviewer_note": payload.reviewer_note,
+            "reviewed_by": str(current_user.id),
+        },
+        ip_address=client_ip(request),
+    )
+    await db.commit()
+    await db.refresh(match_result)
+    return MatchResultResponse.model_validate(match_result)
 
 
 @router.patch("/matches/{match_id}/accept", response_model=MatchResultResponse, summary="Accept match result")
@@ -40,56 +93,11 @@ async def accept_match(
     db: Annotated[AsyncSession, Depends(get_db)],
     request: Request,
 ) -> MatchResultResponse:
-    """Mark a match result as ACCEPTED_BY_REVIEWER and log an audit record."""
-    stmt = (
-        select(MatchResult)
-        .options(
-            selectinload(MatchResult.pr_record),
-            selectinload(MatchResult.gstr2b_record),
-        )
-        .where(
-            MatchResult.id == match_id,
-            MatchResult.tenant_id == current_user.tenant_id,
-        )
+    """Mark a result as ACCEPTED_BY_REVIEWER (audited)."""
+    return await _apply_review(
+        match_id=match_id, new_status=MatchStatus.ACCEPTED_BY_REVIEWER, action=AuditAction.MATCH_ACCEPTED,
+        payload=payload, current_user=current_user, db=db, request=request,
     )
-    result = await db.execute(stmt)
-    match_result = result.scalar_one_or_none()
-    if not match_result:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Match result not found")
-
-    old_values = {
-        "match_status": match_result.match_status.value,
-        "reviewer_note": match_result.reviewer_note,
-    }
-
-    match_result.match_status = MatchStatus.ACCEPTED_BY_REVIEWER
-    match_result.reviewer_note = payload.reviewer_note
-    match_result.reviewed_by = current_user.id
-    match_result.reviewed_at = datetime.now(timezone.utc)
-
-    new_values = {
-        "match_status": match_result.match_status.value,
-        "reviewer_note": match_result.reviewer_note,
-        "reviewed_by": str(current_user.id),
-    }
-
-    await write_audit_log(
-        db,
-        tenant_id=current_user.tenant_id,
-        user_id=current_user.id,
-        user_email=current_user.email,
-        action=AuditAction.MATCH_ACCEPTED,
-        entity_type="MatchResult",
-        entity_id=match_result.id,
-        session_id=match_result.session_id,
-        old_value=old_values,
-        new_value=new_values,
-        ip_address=request.client.host if request.client else None,
-    )
-
-    await db.commit()
-    await db.refresh(match_result)
-    return MatchResultResponse.model_validate(match_result)
 
 
 @router.patch("/matches/{match_id}/reject", response_model=MatchResultResponse, summary="Reject match result")
@@ -100,53 +108,49 @@ async def reject_match(
     db: Annotated[AsyncSession, Depends(get_db)],
     request: Request,
 ) -> MatchResultResponse:
-    """Mark a match result as REJECTED_BY_REVIEWER and log an audit record."""
-    stmt = (
-        select(MatchResult)
-        .options(
-            selectinload(MatchResult.pr_record),
-            selectinload(MatchResult.gstr2b_record),
-        )
-        .where(
-            MatchResult.id == match_id,
-            MatchResult.tenant_id == current_user.tenant_id,
-        )
+    """Mark a result as REJECTED_BY_REVIEWER / disputed (audited)."""
+    return await _apply_review(
+        match_id=match_id, new_status=MatchStatus.REJECTED_BY_REVIEWER, action=AuditAction.MATCH_REJECTED,
+        payload=payload, current_user=current_user, db=db, request=request,
     )
-    result = await db.execute(stmt)
-    match_result = result.scalar_one_or_none()
-    if not match_result:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Match result not found")
 
-    old_values = {
-        "match_status": match_result.match_status.value,
-        "reviewer_note": match_result.reviewer_note,
-    }
 
-    match_result.match_status = MatchStatus.REJECTED_BY_REVIEWER
-    match_result.reviewer_note = payload.reviewer_note
-    match_result.reviewed_by = current_user.id
-    match_result.reviewed_at = datetime.now(timezone.utc)
+@router.patch("/matches/{match_id}/reset", response_model=MatchResultResponse, summary="Undo a review decision")
+async def reset_review(
+    match_id: UUID,
+    current_user: Annotated[User, Depends(require_reviewer_or_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    request: Request,
+) -> MatchResultResponse:
+    """Return an accepted/rejected result to its engine verdict (manual links cannot be reset)."""
+    match_result = await _load_match(db, match_id, current_user)
+    if match_result.match_status == MatchStatus.MANUALLY_LINKED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Manual links cannot be reset; re-run matching to rebuild results",
+        )
+    if match_result.reviewed_at is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Result has not been reviewed")
 
-    new_values = {
-        "match_status": match_result.match_status.value,
-        "reviewer_note": match_result.reviewer_note,
-        "reviewed_by": str(current_user.id),
-    }
+    old_values = {"match_status": match_result.match_status.value, "reviewer_note": match_result.reviewer_note}
+    match_result.match_status = match_result.original_status or match_result.match_status
+    match_result.reviewer_note = None
+    match_result.reviewed_by = None
+    match_result.reviewed_at = None
 
     await write_audit_log(
         db,
         tenant_id=current_user.tenant_id,
         user_id=current_user.id,
         user_email=current_user.email,
-        action=AuditAction.MATCH_REJECTED,
+        action=AuditAction.MATCH_REVIEW_RESET,
         entity_type="MatchResult",
         entity_id=match_result.id,
         session_id=match_result.session_id,
         old_value=old_values,
-        new_value=new_values,
-        ip_address=request.client.host if request.client else None,
+        new_value={"match_status": match_result.match_status.value},
+        ip_address=client_ip(request),
     )
-
     await db.commit()
     await db.refresh(match_result)
     return MatchResultResponse.model_validate(match_result)
@@ -159,43 +163,53 @@ async def manual_link(
     db: Annotated[AsyncSession, Depends(get_db)],
     request: Request,
 ) -> MatchResultResponse:
-    """Establish a manual link between an unmatched PR record and GSTR-2B record."""
-    # Fetch PR record
-    pr_stmt = select(PRRecord).where(
-        PRRecord.id == payload.pr_record_id,
-        PRRecord.tenant_id == current_user.tenant_id,
-    )
-    pr_rec = (await db.execute(pr_stmt)).scalar_one_or_none()
-    if not pr_rec:
+    """Link an unmatched PR record with an unmatched GSTR-2B record of the same session.
+
+    Both records must currently sit in single-sided results (PR-only / GSTR-2B-only /
+    duplicates) so that a link never silently detaches a record from an existing pair.
+    """
+    pr_rec = (
+        await db.execute(select(PRRecord).where(PRRecord.id == payload.pr_record_id, PRRecord.tenant_id == current_user.tenant_id))
+    ).scalar_one_or_none()
+    if pr_rec is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PR record not found")
-
-    # Fetch GSTR-2B record
-    gstr_stmt = select(GSTR2BRecord).where(
-        GSTR2BRecord.id == payload.gstr2b_record_id,
-        GSTR2BRecord.tenant_id == current_user.tenant_id,
-    )
-    gstr_rec = (await db.execute(gstr_stmt)).scalar_one_or_none()
-    if not gstr_rec:
+    gstr_rec = (
+        await db.execute(
+            select(GSTR2BRecord).where(GSTR2BRecord.id == payload.gstr2b_record_id, GSTR2BRecord.tenant_id == current_user.tenant_id)
+        )
+    ).scalar_one_or_none()
+    if gstr_rec is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GSTR-2B record not found")
-
     if pr_rec.session_id != gstr_rec.session_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="PR record and GSTR-2B record belong to different reconciliation sessions",
         )
 
-    # Remove any existing single-sided match results for these two items
-    existing_stmt = select(MatchResult).where(
-        MatchResult.session_id == pr_rec.session_id,
-        MatchResult.tenant_id == current_user.tenant_id,
-        (MatchResult.pr_record_id == pr_rec.id) | (MatchResult.gstr2b_record_id == gstr_rec.id),
-    )
-    existing_matches = (await db.execute(existing_stmt)).scalars().all()
-    for ex in existing_matches:
-        await db.delete(ex)
+    session = await get_session_or_404(db, pr_rec.session_id, current_user.tenant_id, for_update=True)
+    ensure_editable(session)
+
+    existing = (
+        await db.execute(
+            select(MatchResult).where(
+                MatchResult.session_id == pr_rec.session_id,
+                MatchResult.tenant_id == current_user.tenant_id,
+                (MatchResult.pr_record_id == pr_rec.id) | (MatchResult.gstr2b_record_id == gstr_rec.id),
+            )
+        )
+    ).scalars().all()
+    for row in existing:
+        if row.pr_record_id is not None and row.gstr2b_record_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="One of the records is already paired with another record; only unmatched records can be linked",
+            )
+    for row in existing:
+        await db.delete(row)
 
     taxable_diff = compute_diff(pr_rec.taxable_value, gstr_rec.taxable_value)
     tax_diff = compute_diff(pr_rec.total_tax, gstr_rec.total_tax)
+    has_diff = bool(taxable_diff) or bool(tax_diff)
 
     manual_match = MatchResult(
         session_id=pr_rec.session_id,
@@ -203,9 +217,13 @@ async def manual_link(
         pr_record_id=pr_rec.id,
         gstr2b_record_id=gstr_rec.id,
         match_status=MatchStatus.MANUALLY_LINKED,
+        # Category for reporting: a linked pair is a match, or a mismatch if amounts differ.
+        original_status=MatchStatus.AMOUNT_MISMATCH if has_diff else MatchStatus.MATCHED,
         taxable_diff=taxable_diff,
         tax_diff=tax_diff,
-        mismatch_reason="Manually linked by reviewer",
+        mismatch_reason="Manually linked by reviewer" + (
+            f" (taxable diff ₹{taxable_diff}, tax diff ₹{tax_diff})" if has_diff else ""
+        ),
         reviewer_note=payload.reviewer_note,
         reviewed_by=current_user.id,
         reviewed_at=datetime.now(timezone.utc),
@@ -222,34 +240,34 @@ async def manual_link(
         entity_type="MatchResult",
         entity_id=manual_match.id,
         session_id=pr_rec.session_id,
+        old_value={"replaced_results": [str(r.id) for r in existing]},
         new_value={
             "pr_record_id": str(pr_rec.id),
             "gstr2b_record_id": str(gstr_rec.id),
+            "pr_invoice": pr_rec.invoice_number,
+            "gstr2b_invoice": gstr_rec.invoice_number,
             "reviewer_note": payload.reviewer_note,
         },
-        ip_address=request.client.host if request.client else None,
+        ip_address=client_ip(request),
     )
-
     await db.commit()
 
-    # Re-fetch with relationships loaded
-    fetch_stmt = (
-        select(MatchResult)
-        .options(
-            selectinload(MatchResult.pr_record),
-            selectinload(MatchResult.gstr2b_record),
+    reloaded = (
+        await db.execute(
+            select(MatchResult)
+            .options(selectinload(MatchResult.pr_record), selectinload(MatchResult.gstr2b_record))
+            .where(MatchResult.id == manual_match.id)
         )
-        .where(MatchResult.id == manual_match.id)
-    )
-    reloaded = (await db.execute(fetch_stmt)).scalar_one()
+    ).scalar_one()
     return MatchResultResponse.model_validate(reloaded)
 
 
 @router.get("/sessions/{session_id}/summary", response_model=SessionSummary, summary="Get reviewer summary stats")
 async def get_reviewer_summary(
     session_id: UUID,
-    current_user: Annotated[User, Depends(require_reviewer_or_admin)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> SessionSummary:
-    """Retrieve aggregate summary stats for reviewer dashboard."""
-    return await get_session_summary(session_id, current_user, db)
+    """Aggregate summary stats for the review workspace (read-only, any role)."""
+    await get_session_or_404(db, session_id, current_user.tenant_id)
+    return await compute_session_summary(db, session_id, current_user.tenant_id)

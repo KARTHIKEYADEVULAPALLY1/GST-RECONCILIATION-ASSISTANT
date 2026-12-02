@@ -1,37 +1,51 @@
 """FastAPI application factory and middleware configuration."""
 
+import logging
+
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
-from app.config import settings
+from app.config import APP_VERSION, settings
+from app.database import AsyncSessionLocal
 from app.middleware.error_handler import (
     generic_exception_handler,
     validation_exception_handler,
 )
-from app.middleware.tenant_context import TenantContextMiddleware
+from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.routers import audit, auth, reconciliations, reports, review, tenants
+
+logging.basicConfig(
+    level=logging.DEBUG if settings.DEBUG else logging.INFO,
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+logger = logging.getLogger("app")
 
 
 def create_app() -> FastAPI:
-    """Create and configure FastAPI application instance."""
+    """Create and configure the FastAPI application instance."""
+    docs = settings.api_docs_enabled
     application = FastAPI(
         title=settings.APP_NAME,
         description="GST Purchase Register to GSTR-2B reconciliation assistant for CA firms.",
-        version="1.0.0",
-        docs_url="/api/docs",
-        redoc_url="/api/redoc",
-        openapi_url="/api/openapi.json",
+        version=APP_VERSION,
+        docs_url="/api/docs" if docs else None,
+        redoc_url="/api/redoc" if docs else None,
+        openapi_url="/api/openapi.json" if docs else None,
+        debug=settings.DEBUG,
     )
 
+    application.add_middleware(SecurityHeadersMiddleware)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.ALLOWED_ORIGINS,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+        expose_headers=["Content-Disposition"],
     )
-    application.add_middleware(TenantContextMiddleware)
 
     application.add_exception_handler(RequestValidationError, validation_exception_handler)
     application.add_exception_handler(Exception, generic_exception_handler)
@@ -43,10 +57,24 @@ def create_app() -> FastAPI:
     application.include_router(reports.router, prefix="/api/reports", tags=["Reports"])
     application.include_router(audit.router, prefix="/api/audit", tags=["Audit"])
 
-    @application.get("/api/health", tags=["Health"])
+    @application.get("/api/health", tags=["Health"], summary="Liveness probe")
     async def health_check():
-        return {"status": "ok", "app": settings.APP_NAME}
+        return {"status": "ok", "app": settings.APP_NAME, "version": APP_VERSION}
 
+    @application.get("/api/health/ready", tags=["Health"], summary="Readiness probe (checks database)")
+    async def readiness_check():
+        try:
+            async with AsyncSessionLocal() as session:
+                await session.execute(text("SELECT 1"))
+        except Exception:  # pragma: no cover - exercised only when the DB is down
+            logger.exception("Readiness check failed: database unreachable")
+            return JSONResponse(status_code=503, content={"status": "unavailable", "database": "down"})
+        return {"status": "ok", "database": "up"}
+
+    logger.info(
+        "Starting %s v%s (environment=%s, docs=%s)",
+        settings.APP_NAME, APP_VERSION, settings.ENVIRONMENT, "on" if docs else "off",
+    )
     return application
 
 

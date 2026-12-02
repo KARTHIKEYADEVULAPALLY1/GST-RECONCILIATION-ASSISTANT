@@ -102,7 +102,7 @@ export default function TopBar() {
         {/* Compliance indicator */}
         <div className="hidden md:flex items-center gap-1.5 text-xs text-gray-600 bg-gray-50 px-3 py-1.5 rounded-full border border-gray-200">
           <Scale className="w-3.5 h-3.5 text-blue-600" />
-          <span>CGST Sec 16 / Rule 36(4) Matching</span>
+          <span>PR ↔ GSTR-2B Reconciliation</span>
         </div>
 
         {/* User Role Badge */}

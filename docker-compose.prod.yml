@@ -1,0 +1,59 @@
+# Production stack: PostgreSQL + FastAPI (multi-worker uvicorn) + nginx (SPA + /api proxy).
+#
+#   cp .env.example .env    # set ENVIRONMENT=production, SECRET_KEY, POSTGRES_PASSWORD, ALLOWED_ORIGINS
+#   docker compose -f docker-compose.prod.yml up -d --build
+#   docker compose -f docker-compose.prod.yml exec backend python scripts/seed.py   # first tenant + admin
+#
+# The backend refuses to start with insecure settings (default SECRET_KEY / DB password,
+# DEBUG=true, wildcard CORS). Only nginx is published; Postgres and the API stay internal.
+# Use a URL-safe POSTGRES_PASSWORD (e.g. `python -c "import secrets; print(secrets.token_hex(24))"`).
+name: gst-reconciliation
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: gst_reconciliation
+      POSTGRES_USER: gst_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gst_user -d gst_reconciliation"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ENVIRONMENT: production
+      DEBUG: "false"
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set}
+      DATABASE_URL: postgresql+asyncpg://gst_user:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/gst_reconciliation
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?ALLOWED_ORIGINS must be set (e.g. https://gst.example.com)}
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+    name: gst_postgres_data_prod

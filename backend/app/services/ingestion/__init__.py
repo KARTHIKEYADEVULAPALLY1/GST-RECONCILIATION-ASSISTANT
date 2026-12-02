@@ -3,23 +3,25 @@
 from app.services.ingestion.normalizer import (
     GSTIN_PATTERN,
     normalize_invoice_number,
-    validate_gstin,
     parse_date,
     to_decimal,
+    to_optional_decimal,
+    validate_gstin,
 )
 from app.services.ingestion.parser import (
+    EmptyFileError,
+    FileTooLargeError,
+    MissingColumnsError,
     ParseError,
     ParseResult,
-    FileTooLargeError,
     UnsupportedFileFormatError,
-    EmptyFileError,
-    parse_pr_file,
     parse_gstr2b_file,
+    parse_pr_file,
 )
 from app.services.ingestion.validator import (
     ValidationWarning,
-    validate_pr_records,
     validate_gstr2b_records,
+    validate_pr_records,
 )
 
 __all__ = [
@@ -28,11 +30,13 @@ __all__ = [
     "validate_gstin",
     "parse_date",
     "to_decimal",
+    "to_optional_decimal",
     "ParseError",
     "ParseResult",
     "FileTooLargeError",
     "UnsupportedFileFormatError",
     "EmptyFileError",
+    "MissingColumnsError",
     "parse_pr_file",
     "parse_gstr2b_file",
     "ValidationWarning",

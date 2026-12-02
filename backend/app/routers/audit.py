@@ -9,10 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.dependencies.auth import (
-    require_admin,
-    require_reviewer_or_admin,
-)
+from app.dependencies.auth import get_current_user, require_admin
 from app.models.audit import AuditLog
 from app.models.user import User
 from app.schemas.audit import AuditLogResponse, PaginatedAuditLogs
@@ -23,12 +20,12 @@ router = APIRouter()
 @router.get("/sessions/{session_id}/logs", response_model=PaginatedAuditLogs, summary="Get session audit logs")
 async def get_session_audit_logs(
     session_id: UUID,
-    current_user: Annotated[User, Depends(require_reviewer_or_admin)],
+    current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
 ) -> PaginatedAuditLogs:
-    """Retrieve chronological audit trail for a specific reconciliation session."""
+    """Chronological audit trail for one reconciliation session (read-only, any role)."""
     base_query = select(AuditLog).where(
         AuditLog.session_id == session_id,
         AuditLog.tenant_id == current_user.tenant_id,

@@ -8,6 +8,8 @@ interface ReconciliationTableProps {
   onAccept?: (matchId: string, note?: string) => void;
   onReject?: (matchId: string, note?: string) => void;
   onManualLink?: (match: MatchResult) => void;
+  onReset?: (matchId: string) => void;
+  readOnly?: boolean;
 }
 
 export default function ReconciliationTable({
@@ -16,6 +18,8 @@ export default function ReconciliationTable({
   onAccept,
   onReject,
   onManualLink,
+  onReset,
+  readOnly = false,
 }: ReconciliationTableProps) {
   return (
     <div className="bg-white border border-gray-200 rounded-xl shadow-xs overflow-hidden">
@@ -74,6 +78,8 @@ export default function ReconciliationTable({
               onAccept={onAccept}
               onReject={onReject}
               onManualLink={onManualLink}
+              onReset={onReset}
+              readOnly={readOnly}
             />
           ))
         )}

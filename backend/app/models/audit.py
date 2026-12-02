@@ -34,6 +34,10 @@ class AuditAction(str, enum.Enum):
     REPORT_GENERATED = "report_generated"
     USER_CREATED = "user_created"
     USER_UPDATED = "user_updated"
+    SESSION_COMPLETED = "session_completed"
+    SESSION_REOPENED = "session_reopened"
+    SESSION_DELETED = "session_deleted"
+    MATCH_REVIEW_RESET = "match_review_reset"
 
 
 class AuditLog(UUIDPrimaryKeyMixin, Base):
@@ -56,7 +60,6 @@ class AuditLog(UUIDPrimaryKeyMixin, Base):
         UUID(as_uuid=True),
         ForeignKey("reconciliation_sessions.id", ondelete="SET NULL"),
         nullable=True,
-        index=True,
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

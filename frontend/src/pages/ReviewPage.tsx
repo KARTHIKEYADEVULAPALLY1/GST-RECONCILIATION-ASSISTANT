@@ -8,6 +8,9 @@ import {
   ChevronLeft,
   ChevronRight,
   TrendingUp,
+  Lock,
+  CheckCircle2,
+  Unlock,
 } from 'lucide-react';
 import ReconciliationTable from '../components/review/ReconciliationTable';
 import ManualLinkModal from '../components/review/ManualLinkModal';
@@ -17,12 +20,16 @@ import {
   useMatchResults,
   useAcceptMatch,
   useRejectMatch,
+  useResetReview,
+  useCompleteSession,
+  useReopenSession,
 } from '../hooks/useReconciliation';
-import { formatNumber, formatPercent, formatMonthName } from '../utils/format';
+import { usePermissions } from '../hooks/usePermissions';
+import { formatCurrency, formatDateTime, formatNumber, formatPercent, formatMonthName } from '../utils/format';
 import type { MatchResult } from '../types';
 import clsx from 'clsx';
 
-type FilterTab = 'all' | 'matched' | 'mismatch' | 'pr_only' | 'gstr2b_only' | 'reviewed';
+type FilterTab = 'all' | 'pending' | 'matched' | 'mismatch' | 'pr_only' | 'gstr2b_only' | 'duplicates' | 'reviewed';
 
 export default function ReviewPage() {
   const { sessionId = '' } = useParams<{ sessionId: string }>();
@@ -40,15 +47,8 @@ export default function ReviewPage() {
   const { data: session } = useSession(sessionId);
   const { data: summary } = useSessionSummary(sessionId);
 
-  // Map activeTab to statusFilter param
-  const statusParam =
-    activeTab === 'all'
-      ? undefined
-      : activeTab === 'mismatch'
-        ? 'mismatch'
-        : activeTab === 'reviewed'
-          ? 'reviewed'
-          : activeTab;
+  const statusParam = activeTab === 'all' ? undefined : activeTab;
+  const { canModifySession, isAdmin, isLocked, canEdit } = usePermissions(session);
 
   const {
     data: matchResultsData,
@@ -59,6 +59,20 @@ export default function ReviewPage() {
   // Mutations
   const acceptMatchMutation = useAcceptMatch(sessionId);
   const rejectMatchMutation = useRejectMatch(sessionId);
+  const resetMutation = useResetReview(sessionId);
+  const completeMutation = useCompleteSession(sessionId);
+  const reopenMutation = useReopenSession(sessionId);
+  const pendingReview = summary?.pending_review ?? 0;
+
+  const handleComplete = () => {
+    const force = pendingReview > 0;
+    const prompt = force
+      ? `${pendingReview} exception(s) are still unreviewed. Complete anyway? This override is recorded in the audit trail.`
+      : 'Sign off this reconciliation? The session will be locked against further changes.';
+    if (window.confirm(prompt)) {
+      completeMutation.mutate({ force });
+    }
+  };
 
   const handleAccept = (matchId: string, note?: string) => {
     acceptMatchMutation.mutate({ matchId, note });
@@ -82,9 +96,9 @@ export default function ReviewPage() {
         <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
         <div className="text-xs text-amber-900 leading-relaxed">
           <span className="font-bold uppercase tracking-wider block text-[11px] text-amber-800 mb-0.5">
-            Statutory Legal Notice & CA Disclaimer
+            Professional Judgement Required
           </span>
-          This tool assists in data reconciliation only. The determination of Input Tax Credit (ITC) eligibility requires professional Chartered Accountant judgment under Section 16/17 of the CGST Act, 2017.
+          This tool assists with data reconciliation only. Whether Input Tax Credit is available depends on conditions beyond data matching and requires professional judgement.
         </div>
       </div>
 
@@ -125,6 +139,53 @@ export default function ReviewPage() {
           </div>
         </div>
 
+        {/* Sign-off bar */}
+        {session && (session.status === 'review_pending' || isLocked) && (
+          <div
+            className={clsx(
+              'flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 p-3 rounded-lg border text-xs',
+              isLocked ? 'bg-slate-50 border-slate-200 text-slate-700' : 'bg-blue-50/60 border-blue-200 text-blue-900'
+            )}
+          >
+            <div className="flex items-center gap-2">
+              {isLocked ? <Lock className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
+              {isLocked ? (
+                <span>
+                  Signed off{session.completed_at ? ` on ${formatDateTime(session.completed_at)}` : ''}. The session is locked.
+                </span>
+              ) : (
+                <span>
+                  <strong>{formatNumber(pendingReview)}</strong> exception(s) awaiting review
+                  {session.match_tolerance ? ` · tolerance ₹${session.match_tolerance}` : ''}
+                </span>
+              )}
+            </div>
+            {!isLocked && canEdit && (
+              <button
+                type="button"
+                disabled={completeMutation.isPending || (pendingReview > 0 && !isAdmin)}
+                onClick={handleComplete}
+                title={pendingReview > 0 && !isAdmin ? 'Review all exceptions first (or ask an Administrator to force sign-off)' : ''}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{pendingReview > 0 && isAdmin ? 'Force sign-off' : 'Sign off & lock'}</span>
+              </button>
+            )}
+            {isLocked && isAdmin && (
+              <button
+                type="button"
+                disabled={reopenMutation.isPending}
+                onClick={() => reopenMutation.mutate()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100"
+              >
+                <Unlock className="w-4 h-4" />
+                <span>Re-open</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Metric Cards Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-center">
           {/* Rate */}
@@ -163,21 +224,27 @@ export default function ReviewPage() {
           {/* PR Only */}
           <div className="p-3 bg-red-50 border border-red-200 rounded-lg">
             <span className="text-[10px] font-bold text-red-900 uppercase tracking-wider block">
-              PR Only (Missing)
+              Only in PR
             </span>
             <span className="text-lg font-bold text-red-700 block mt-0.5">
               {formatNumber(summary?.pr_only)}
             </span>
+            {summary?.pr_only_tax && Number(summary.pr_only_tax) !== 0 && (
+              <span className="text-[10px] text-red-700 block">Tax {formatCurrency(summary.pr_only_tax)}</span>
+            )}
           </div>
 
           {/* GSTR-2B Only */}
           <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg">
             <span className="text-[10px] font-bold text-amber-900 uppercase tracking-wider block">
-              GSTR-2B Only
+              Only in GSTR-2B
             </span>
             <span className="text-lg font-bold text-amber-700 block mt-0.5">
               {formatNumber(summary?.gstr2b_only)}
             </span>
+            {summary?.gstr2b_only_tax && Number(summary.gstr2b_only_tax) !== 0 && (
+              <span className="text-[10px] text-amber-700 block">Tax {formatCurrency(summary.gstr2b_only_tax)}</span>
+            )}
           </div>
 
           {/* Reviewed */}
@@ -209,10 +276,12 @@ export default function ReviewPage() {
           {(
             [
               { id: 'all', label: 'All Records', count: summary?.total_records ?? totalCount },
+              { id: 'pending', label: 'Pending Review', count: summary?.pending_review },
               { id: 'matched', label: 'Matched', count: summary?.matched },
               { id: 'mismatch', label: 'Mismatches', count: summary?.amount_mismatch },
-              { id: 'pr_only', label: 'PR Only', count: summary?.pr_only },
-              { id: 'gstr2b_only', label: 'GSTR-2B Only', count: summary?.gstr2b_only },
+              { id: 'pr_only', label: 'Only in PR', count: summary?.pr_only },
+              { id: 'gstr2b_only', label: 'Only in GSTR-2B', count: summary?.gstr2b_only },
+              { id: 'duplicates', label: 'Duplicates', count: summary?.duplicates },
               { id: 'reviewed', label: 'Reviewed', count: summary?.reviewed },
             ] as const
           ).map((tab) => (
@@ -268,6 +337,8 @@ export default function ReviewPage() {
         onAccept={handleAccept}
         onReject={handleReject}
         onManualLink={handleOpenManualLink}
+        onReset={(matchId) => resetMutation.mutate(matchId)}
+        readOnly={!canModifySession}
       />
 
       {/* 5. Pagination Controls */}

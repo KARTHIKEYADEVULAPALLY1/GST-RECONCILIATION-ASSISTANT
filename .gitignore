@@ -64,5 +64,17 @@ Thumbs.db
 
 # ─── Generated Reports ───────────────────────────────────
 *.xlsx
+*.xls
 !tests/**/*.xlsx
 
+
+# ─── Patches / bundles / archives ───────────────────────
+*.patch
+*.diff
+*.bundle
+*.orig
+*.rej
+
+# ─── Local tooling caches ───────────────────────────────
+.ruff_cache/
+.mypy_cache/

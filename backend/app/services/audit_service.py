@@ -5,6 +5,7 @@ from typing import Any, Optional
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request
 
 from app.models.audit import AuditAction, AuditLog
 
@@ -57,3 +58,14 @@ async def write_audit_log(
             exc_info=True,
         )
         return None
+
+
+def client_ip(request: Optional[Request]) -> Optional[str]:
+    """Best-effort client IP for audit records.
+
+    Behind the bundled nginx proxy uvicorn runs with ``--proxy-headers`` so
+    ``request.client.host`` already reflects ``X-Forwarded-For`` from trusted proxies.
+    """
+    if request is None or request.client is None:
+        return None
+    return request.client.host[:45]

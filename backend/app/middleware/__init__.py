@@ -1,17 +1,14 @@
-"""Middleware package for tenant context and error handling."""
+"""Middleware package: security headers, tenant context helpers and error handlers."""
 
-from app.middleware.tenant_context import (
-    TenantContextMiddleware,
-    get_current_tenant_id,
-    set_current_tenant_id,
-)
 from app.middleware.error_handler import (
-    validation_exception_handler,
     generic_exception_handler,
+    validation_exception_handler,
 )
+from app.middleware.security_headers import SecurityHeadersMiddleware
+from app.middleware.tenant_context import get_current_tenant_id, set_current_tenant_id
 
 __all__ = [
-    "TenantContextMiddleware",
+    "SecurityHeadersMiddleware",
     "get_current_tenant_id",
     "set_current_tenant_id",
     "validation_exception_handler",

@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   MessageSquare,
   FileSpreadsheet,
+  Undo2,
 } from 'lucide-react';
 import MatchStatusBadge from '../ui/Badge';
 import { formatCurrency, formatDate } from '../../utils/format';
@@ -19,7 +20,34 @@ interface MatchResultRowProps {
   onAccept?: (matchId: string, note?: string) => void;
   onReject?: (matchId: string, note?: string) => void;
   onManualLink?: (match: MatchResult) => void;
+  onReset?: (matchId: string) => void;
+  /** Viewer role or a completed (locked) session: hide all review actions. */
+  readOnly?: boolean;
   isActionLoading?: boolean;
+}
+
+const CATEGORY_LABEL: Partial<Record<string, string>> = {
+  matched: 'Matched',
+  matched_with_tolerance: 'Matched (tolerance)',
+  amount_mismatch: 'Amount mismatch',
+  invoice_no_mismatch: 'Invoice no. mismatch',
+  pr_only: 'Only in PR',
+  gstr2b_only: 'Only in GSTR-2B',
+  duplicate_in_pr: 'Duplicate in PR',
+  duplicate_in_gstr2b: 'Duplicate in GSTR-2B',
+};
+
+function TaxHeads({ record }: { record: { igst: string; cgst: string; sgst: string; cess?: string } }) {
+  return (
+    <div className="grid grid-cols-4 gap-2 pt-1 text-center">
+      {(['igst', 'cgst', 'sgst', 'cess'] as const).map((head) => (
+        <div key={head} className="p-2 bg-gray-50 rounded">
+          <span className="text-gray-500 block text-[10px] uppercase">{head === 'sgst' ? 'SGST/UTGST' : head}</span>
+          <span className="font-semibold text-gray-800">{formatCurrency(record[head] ?? '0')}</span>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export default function MatchResultRow({
@@ -27,6 +55,8 @@ export default function MatchResultRow({
   onAccept,
   onReject,
   onManualLink,
+  onReset,
+  readOnly = false,
   isActionLoading = false,
 }: MatchResultRowProps) {
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
@@ -35,16 +65,22 @@ export default function MatchResultRow({
 
   const { pr_record, gstr2b_record, match_status, taxable_diff, tax_diff, mismatch_reason } = item;
 
+  const engineStatus = item.original_status ?? match_status;
   const isMatched = match_status === 'matched' || match_status === 'matched_with_tolerance';
-  const isReviewed = match_status === 'accepted_by_reviewer' || match_status === 'rejected_by_reviewer' || match_status === 'manually_linked';
-  const isPrOnly = match_status === 'pr_only';
-  const isGstr2bOnly = match_status === 'gstr2b_only';
+  const isReviewed = Boolean(item.reviewed_at);
+  const isDecision = match_status === 'accepted_by_reviewer' || match_status === 'rejected_by_reviewer';
+  const isPrOnly = engineStatus === 'pr_only' || engineStatus === 'duplicate_in_pr';
+  const isGstr2bOnly = engineStatus === 'gstr2b_only' || engineStatus === 'duplicate_in_gstr2b';
+  const canLink = !isReviewed && ((isPrOnly && !gstr2b_record) || (isGstr2bOnly && !pr_record));
 
   // Compute variance numbers
   const numTaxableDiff = taxable_diff ? parseFloat(taxable_diff) : 0;
   const numTaxDiff = tax_diff ? parseFloat(tax_diff) : 0;
 
+  // A note is stored with a review decision: re-submit the current decision with the new note.
   const handleSaveNote = () => {
+    if (match_status === 'accepted_by_reviewer') onAccept?.(item.id, noteText);
+    else if (match_status === 'rejected_by_reviewer') onReject?.(item.id, noteText);
     setIsEditingNote(false);
   };
 
@@ -72,6 +108,9 @@ export default function MatchResultRow({
           </button>
           <div className="flex flex-col items-start gap-1">
             <MatchStatusBadge status={match_status} size="sm" />
+            {isReviewed && engineStatus !== match_status && CATEGORY_LABEL[engineStatus] && (
+              <span className="text-[10px] text-gray-500">Engine: {CATEGORY_LABEL[engineStatus]}</span>
+            )}
             {item.reviewed_at && (
               <span className="text-[10px] text-gray-500 italic">
                 Reviewed {formatDate(item.reviewed_at)}
@@ -123,6 +162,11 @@ export default function MatchResultRow({
                 {gstr2b_record.reverse_charge && (
                   <span className="text-[10px] bg-purple-100 text-purple-800 font-semibold px-1.5 py-0.2 rounded">
                     RCM
+                  </span>
+                )}
+                {gstr2b_record.itc_availability?.toLowerCase() === 'no' && (
+                  <span className="text-[10px] bg-red-100 text-red-800 font-semibold px-1.5 py-0.2 rounded" title="GSTR-2B marks ITC as not available">
+                    ITC N/A
                   </span>
                 )}
                 {gstr2b_record.document_type && (
@@ -188,23 +232,21 @@ export default function MatchResultRow({
         </div>
 
         {/* Col 5: Actions (cols: 2) */}
-        <div className="col-span-2 flex items-center justify-end gap-1.5">
-          {/* If PR-only or GSTR-2B-only: Manual Link */}
-          {(isPrOnly || isGstr2bOnly) && onManualLink && (
+        <div className="col-span-2 flex flex-wrap items-center justify-end gap-1.5">
+          {!readOnly && canLink && onManualLink && (
             <button
               type="button"
               disabled={isActionLoading}
               onClick={() => onManualLink(item)}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors shadow-xs"
-              title="Manually link with unmatched entry"
+              title="Manually link with an unmatched entry"
             >
               <Link2 className="w-3.5 h-3.5" />
               <span>Manual Link</span>
             </button>
           )}
 
-          {/* Accept / Reject actions for mismatches or unreviewed items */}
-          {!isMatched && !isReviewed && (
+          {!readOnly && !isMatched && !isReviewed && (
             <>
               {onAccept && (
                 <button
@@ -212,7 +254,7 @@ export default function MatchResultRow({
                   disabled={isActionLoading}
                   onClick={() => onAccept(item.id, noteText)}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-green-800 bg-green-50 border border-green-200 rounded-lg hover:bg-green-100 transition-colors shadow-xs"
-                  title="Accept reconciliation match"
+                  title="Accept (reviewed and agreed)"
                 >
                   <Check className="w-3.5 h-3.5 text-green-700" />
                   <span>Accept</span>
@@ -224,7 +266,7 @@ export default function MatchResultRow({
                   disabled={isActionLoading}
                   onClick={() => onReject(item.id, noteText)}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-gray-700 bg-gray-50 border border-gray-200 rounded-lg hover:bg-red-50 hover:text-red-700 hover:border-red-200 transition-colors shadow-xs"
-                  title="Reject or mark disputed"
+                  title="Reject / mark as disputed"
                 >
                   <X className="w-3.5 h-3.5" />
                   <span>Reject</span>
@@ -233,7 +275,7 @@ export default function MatchResultRow({
             </>
           )}
 
-          {isMatched && (
+          {isMatched && !isReviewed && (
             <span className="text-xs text-green-700 font-semibold inline-flex items-center gap-1 bg-green-100/80 px-2 py-1 rounded">
               <Check className="w-3.5 h-3.5" /> Reconciled
             </span>
@@ -243,6 +285,19 @@ export default function MatchResultRow({
             <span className="text-xs text-blue-700 font-medium inline-flex items-center gap-1 bg-blue-50 px-2 py-1 rounded border border-blue-200">
               Action Recorded
             </span>
+          )}
+
+          {!readOnly && isDecision && onReset && (
+            <button
+              type="button"
+              disabled={isActionLoading}
+              onClick={() => onReset(item.id)}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100 rounded"
+              title="Undo this review decision"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>Undo</span>
+            </button>
           )}
         </div>
       </div>
@@ -273,20 +328,7 @@ export default function MatchResultRow({
                 </span>
               </div>
               {pr_record ? (
-                <div className="grid grid-cols-3 gap-2 pt-1 text-center">
-                  <div className="p-2 bg-gray-50 rounded">
-                    <span className="text-gray-500 block text-[10px]">IGST</span>
-                    <span className="font-semibold text-gray-800">{formatCurrency(pr_record.igst)}</span>
-                  </div>
-                  <div className="p-2 bg-gray-50 rounded">
-                    <span className="text-gray-500 block text-[10px]">CGST</span>
-                    <span className="font-semibold text-gray-800">{formatCurrency(pr_record.cgst)}</span>
-                  </div>
-                  <div className="p-2 bg-gray-50 rounded">
-                    <span className="text-gray-500 block text-[10px]">SGST</span>
-                    <span className="font-semibold text-gray-800">{formatCurrency(pr_record.sgst)}</span>
-                  </div>
-                </div>
+                <TaxHeads record={pr_record} />
               ) : (
                 <p className="text-gray-400 italic">No corresponding entry recorded in Purchase Books.</p>
               )}
@@ -304,22 +346,9 @@ export default function MatchResultRow({
                 </span>
               </div>
               {gstr2b_record ? (
-                <div className="grid grid-cols-3 gap-2 pt-1 text-center">
-                  <div className="p-2 bg-gray-50 rounded">
-                    <span className="text-gray-500 block text-[10px]">IGST</span>
-                    <span className="font-semibold text-gray-800">{formatCurrency(gstr2b_record.igst)}</span>
-                  </div>
-                  <div className="p-2 bg-gray-50 rounded">
-                    <span className="text-gray-500 block text-[10px]">CGST</span>
-                    <span className="font-semibold text-gray-800">{formatCurrency(gstr2b_record.cgst)}</span>
-                  </div>
-                  <div className="p-2 bg-gray-50 rounded">
-                    <span className="text-gray-500 block text-[10px]">SGST</span>
-                    <span className="font-semibold text-gray-800">{formatCurrency(gstr2b_record.sgst)}</span>
-                  </div>
-                </div>
+                <TaxHeads record={gstr2b_record} />
               ) : (
-                <p className="text-gray-400 italic">Invoice not appearing on GSTN portal (Supplier GSTR-1 unfiled).</p>
+                <p className="text-gray-400 italic">Not reported in this GSTR-2B (e.g. supplier has not yet filed, or reported under a different period/GSTIN).</p>
               )}
             </div>
           </div>
@@ -331,7 +360,7 @@ export default function MatchResultRow({
                 <MessageSquare className="w-3.5 h-3.5 text-blue-600" />
                 <span>Auditor / Reviewer Comments</span>
               </label>
-              {item.reviewer_note && !isEditingNote && (
+              {item.reviewer_note && !isEditingNote && !readOnly && isDecision && (
                 <button
                   type="button"
                   onClick={() => setIsEditingNote(true)}
@@ -342,26 +371,28 @@ export default function MatchResultRow({
               )}
             </div>
 
-            {isEditingNote || !item.reviewer_note ? (
+            {!readOnly && (isEditingNote || (!item.reviewer_note && !isReviewed)) ? (
               <div className="flex gap-2">
                 <input
                   type="text"
                   value={noteText}
                   onChange={(e) => setNoteText(e.target.value)}
-                  placeholder="Add note for reconciliation audit trail (e.g., Rounded off difference approved under Rule 36)"
+                  placeholder={isDecision ? 'Update the note for this decision' : 'Note saved with your Accept / Reject decision (e.g. round-off difference confirmed with supplier)'}
                   className="flex-1 px-3 py-1.5 text-xs border border-gray-300 rounded focus:ring-1 focus:ring-blue-500 focus:outline-none"
                 />
-                <button
-                  type="button"
-                  onClick={handleSaveNote}
-                  className="px-3 py-1.5 bg-gray-800 text-white rounded font-medium hover:bg-gray-900 transition-colors"
-                >
-                  Save
-                </button>
+                {isDecision && (
+                  <button
+                    type="button"
+                    onClick={handleSaveNote}
+                    className="px-3 py-1.5 bg-gray-800 text-white rounded font-medium hover:bg-gray-900 transition-colors"
+                  >
+                    Save
+                  </button>
+                )}
               </div>
             ) : (
               <p className="text-gray-700 bg-gray-50 p-2 rounded border border-gray-100">
-                {item.reviewer_note}
+                {item.reviewer_note || <span className="italic text-gray-400">No note recorded</span>}
               </p>
             )}
           </div>

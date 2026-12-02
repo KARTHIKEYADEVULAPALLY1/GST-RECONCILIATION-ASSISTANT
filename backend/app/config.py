@@ -1,25 +1,121 @@
-"""Application configuration management using pydantic-settings."""
+"""Application configuration management using pydantic-settings.
 
-from pydantic_settings import BaseSettings, SettingsConfigDict
+Production safety: when ``ENVIRONMENT=production`` the settings object refuses to load
+if insecure development defaults are still in place (see ``Settings.check_production_safety``).
+"""
+
+import json
+from decimal import Decimal
+from typing import Annotated, Any, Literal
+
+from pydantic import field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+APP_VERSION = "2.0.0"
+
+DEFAULT_SECRET_KEY = "change-this-in-production-use-32-char-min"
+DEFAULT_DB_PASSWORD = "gst_pass"
+MIN_SECRET_KEY_LENGTH = 32
+
+
+class InsecureConfigurationError(RuntimeError):
+    """Raised when production starts with unsafe settings."""
 
 
 class Settings(BaseSettings):
     """Global application settings and environment variable configuration."""
 
-    DATABASE_URL: str = "postgresql+asyncpg://gst_user:gst_pass@localhost:5432/gst_reconciliation"
-    SECRET_KEY: str = "change-this-in-production-use-32-char-min"
-    ALGORITHM: str = "HS256"
+    ENVIRONMENT: Literal["development", "test", "production"] = "development"
+
+    DATABASE_URL: str = (
+        f"postgresql+asyncpg://gst_user:{DEFAULT_DB_PASSWORD}@localhost:5432/gst_reconciliation"
+    )
+    DB_POOL_SIZE: int = 10
+    DB_MAX_OVERFLOW: int = 20
+
+    SECRET_KEY: str = DEFAULT_SECRET_KEY
+    ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
-    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    # bcrypt work factor (2^n rounds). Lower only for automated tests.
+    BCRYPT_ROUNDS: int = 12
+
+    # Brute-force protection for the login endpoints (per client IP + email).
+    LOGIN_MAX_FAILED_ATTEMPTS: int = 10
+    LOGIN_LOCKOUT_MINUTES: int = 15
+
     MAX_UPLOAD_SIZE_MB: int = 50
-    ALLOWED_ORIGINS: list[str] = [
+    # Upper bound a reviewer may choose for rupee tolerance when running the matching engine.
+    MAX_MATCH_TOLERANCE: Decimal = Decimal("100.00")
+
+    # Accepts either a JSON list (["http://a","http://b"]) or a comma-separated string.
+    ALLOWED_ORIGINS: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://localhost:3000",
     ]
+
+    # Self-service tenant provisioning via POST /api/tenants. Off by default; use
+    # `python scripts/seed.py` (or an operator-only path) to create tenants instead.
+    ALLOW_TENANT_SELF_REGISTRATION: bool = False
+
     APP_NAME: str = "GST Reconciliation Assistant"
     DEBUG: bool = False
+    # Swagger / ReDoc. Defaults to on outside production.
+    ENABLE_API_DOCS: bool | None = None
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @field_validator("ALLOWED_ORIGINS", mode="before")
+    @classmethod
+    def _parse_origins(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                return json.loads(raw)
+            return [origin.strip() for origin in raw.split(",") if origin.strip()]
+        return value
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT == "production"
+
+    @property
+    def api_docs_enabled(self) -> bool:
+        if self.ENABLE_API_DOCS is not None:
+            return self.ENABLE_API_DOCS
+        return not self.is_production
+
+    def production_problems(self) -> list[str]:
+        """Return a list of insecure settings that must not be used in production."""
+        problems: list[str] = []
+        if self.SECRET_KEY == DEFAULT_SECRET_KEY or self.SECRET_KEY.startswith("change-this"):
+            problems.append("SECRET_KEY is still the placeholder value")
+        if len(self.SECRET_KEY) < MIN_SECRET_KEY_LENGTH:
+            problems.append(f"SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} characters")
+        if f":{DEFAULT_DB_PASSWORD}@" in self.DATABASE_URL:
+            problems.append("DATABASE_URL uses the default development password")
+        if "sqlite" in self.DATABASE_URL:
+            problems.append("DATABASE_URL must point to PostgreSQL in production")
+        if self.DEBUG:
+            problems.append("DEBUG must be false")
+        if "*" in self.ALLOWED_ORIGINS:
+            problems.append("ALLOWED_ORIGINS must not contain '*' (credentials are allowed)")
+        if not self.ALLOWED_ORIGINS:
+            problems.append("ALLOWED_ORIGINS must list the frontend origin(s)")
+        if self.BCRYPT_ROUNDS < 12:
+            problems.append("BCRYPT_ROUNDS must be at least 12")
+        return problems
+
+    @model_validator(mode="after")
+    def check_production_safety(self) -> "Settings":
+        if self.is_production:
+            problems = self.production_problems()
+            if problems:
+                raise InsecureConfigurationError(
+                    "Refusing to start with insecure production settings: " + "; ".join(problems)
+                )
+        return self
 
 
 settings = Settings()
