@@ -1,4 +1,8 @@
-"""Cross-record validation and sanity checks for parsed PR and GSTR-2B records."""
+"""Cross-record validation and sanity checks for parsed PR and GSTR-2B records.
+
+These checks are non-blocking: they produce warnings/errors for the reviewer to look at
+before running the matching engine; they never drop or modify records.
+"""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -6,8 +10,10 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from app.services.ingestion.normalizer import validate_gstin
+from app.services.matching.classifier import classify_document_type
 
-ROUNDING_TOLERANCE = Decimal('0.02')
+ROUNDING_TOLERANCE = Decimal("0.02")
+ZERO = Decimal("0.00")
 
 
 @dataclass
@@ -19,134 +25,81 @@ class ValidationWarning:
     message: str
     severity: Literal["warning", "error"]
 
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "row_number": self.row_number,
+            "field": self.field,
+            "message": self.message,
+            "severity": self.severity,
+        }
 
-def validate_pr_records(records: list[dict[str, Any]]) -> list[ValidationWarning]:
-    """Cross-record and financial sanity validation for Purchase Register dataset."""
+
+def _validate(records: list[dict[str, Any]], source_label: str) -> list[ValidationWarning]:
     warnings: list[ValidationWarning] = []
 
-    # 1. Flag duplicate invoice numbers within the same GSTIN
-    keys = [(r["supplier_gstin"], r["invoice_number_normalized"]) for r in records]
-    counts = Counter(keys)
+    def key_of(r: dict[str, Any]) -> tuple[str, str, str]:
+        doc_class = classify_document_type(
+            r["invoice_number_normalized"], r.get("document_type"), r.get("taxable_value")
+        )
+        return (r["supplier_gstin"], doc_class, r["invoice_number_normalized"])
 
-    for r in records:
-        row_num = r.get("row_number", 0)
-        key = (r["supplier_gstin"], r["invoice_number_normalized"])
+    counts = Counter(key_of(r) for r in records)
 
-        if counts[key] > 1:
-            warnings.append(
-                ValidationWarning(
-                    row_number=row_num,
-                    field="invoice_number",
-                    message=(
-                        f"Duplicate invoice '{r['invoice_number']}' for supplier GSTIN {r['supplier_gstin']} "
-                        f"(occurs {counts[key]} times)"
-                    ),
-                    severity="warning",
-                )
+    for idx, r in enumerate(records, start=1):
+        row_num = r.get("row_number") or idx
+
+        def add(
+            field: str, message: str, severity: Literal["warning", "error"] = "warning", _row: int = row_num
+        ) -> None:
+            warnings.append(ValidationWarning(_row, field, message, severity))
+
+        occurrences = counts[key_of(r)]
+        if occurrences > 1:
+            add(
+                "invoice_number",
+                f"Duplicate document '{r['invoice_number']}' in {source_label} for supplier GSTIN "
+                f"{r['supplier_gstin']} (occurs {occurrences} times)",
             )
 
-        # 2. Warn if CGST != SGST when intrastate supply is present
-        cgst = r.get("cgst", Decimal("0.00"))
-        sgst = r.get("sgst", Decimal("0.00"))
-        if cgst != Decimal("0.00") or sgst != Decimal("0.00"):
-            if cgst != sgst:
-                warnings.append(
-                    ValidationWarning(
-                        row_number=row_num,
-                        field="tax_breakup",
-                        message=f"CGST (\u20b9{cgst}) differs from SGST (\u20b9{sgst})",
-                        severity="warning",
-                    )
-                )
+        igst = r.get("igst") or ZERO
+        cgst = r.get("cgst") or ZERO
+        sgst = r.get("sgst") or ZERO
+        cess = r.get("cess") or ZERO
+        total_tax = r.get("total_tax") or ZERO
 
-        # 3. Check total_tax calculation
-        igst = r.get("igst", Decimal("0.00"))
-        total_tax = r.get("total_tax", Decimal("0.00"))
-        expected_total = igst + cgst + sgst
+        if (cgst != ZERO or sgst != ZERO) and cgst != sgst:
+            add("tax_breakup", f"CGST (₹{cgst}) differs from SGST/UTGST (₹{sgst})")
+
+        if igst != ZERO and (cgst != ZERO or sgst != ZERO):
+            add("tax_breakup", "Both IGST and CGST/SGST charged on the same document")
+
+        expected_total = igst + cgst + sgst + cess
         if abs(total_tax - expected_total) > ROUNDING_TOLERANCE:
-            warnings.append(
-                ValidationWarning(
-                    row_number=row_num,
-                    field="total_tax",
-                    message=f"Total tax \u20b9{total_tax} does not match sum of taxes \u20b9{expected_total}",
-                    severity="error",
-                )
+            add(
+                "total_tax",
+                f"Total tax ₹{total_tax} does not match sum of tax heads ₹{expected_total}",
+                "error",
             )
 
-        # 4. GSTIN format check
         gstin = r.get("supplier_gstin", "")
         if not validate_gstin(gstin):
-            warnings.append(
-                ValidationWarning(
-                    row_number=row_num,
-                    field="supplier_gstin",
-                    message=f"Supplier GSTIN '{gstin}' is invalid",
-                    severity="error",
-                )
-            )
+            add("supplier_gstin", f"Supplier GSTIN '{gstin}' is invalid", "error")
+
+        if "invoice_date" in r and r.get("invoice_date") is None:
+            add("invoice_date", "Invoice date missing or not recognised")
+
+        itc = (r.get("itc_availability") or "").strip().lower()
+        if itc in {"no", "n"}:
+            add("itc_availability", "GSTR-2B marks ITC as not available for this document")
 
     return warnings
+
+
+def validate_pr_records(records: list[dict[str, Any]]) -> list[ValidationWarning]:
+    """Cross-record and financial sanity validation for the Purchase Register dataset."""
+    return _validate(records, "Purchase Register")
 
 
 def validate_gstr2b_records(records: list[dict[str, Any]]) -> list[ValidationWarning]:
-    """Cross-record and financial sanity validation for GSTR-2B dataset."""
-    warnings: list[ValidationWarning] = []
-
-    keys = [(r["supplier_gstin"], r["invoice_number_normalized"]) for r in records]
-    counts = Counter(keys)
-
-    for idx, r in enumerate(records, start=1):
-        row_num = r.get("row_number", idx)
-        key = (r["supplier_gstin"], r["invoice_number_normalized"])
-
-        if counts[key] > 1:
-            warnings.append(
-                ValidationWarning(
-                    row_number=row_num,
-                    field="invoice_number",
-                    message=(
-                        f"Duplicate invoice '{r['invoice_number']}' in GSTR-2B for supplier GSTIN "
-                        f"{r['supplier_gstin']} (occurs {counts[key]} times)"
-                    ),
-                    severity="warning",
-                )
-            )
-
-        cgst = r.get("cgst", Decimal("0.00"))
-        sgst = r.get("sgst", Decimal("0.00"))
-        if cgst != Decimal("0.00") or sgst != Decimal("0.00"):
-            if cgst != sgst:
-                warnings.append(
-                    ValidationWarning(
-                        row_number=row_num,
-                        field="tax_breakup",
-                        message=f"CGST (\u20b9{cgst}) differs from SGST (\u20b9{sgst})",
-                        severity="warning",
-                    )
-                )
-
-        igst = r.get("igst", Decimal("0.00"))
-        total_tax = r.get("total_tax", Decimal("0.00"))
-        expected_total = igst + cgst + sgst
-        if abs(total_tax - expected_total) > ROUNDING_TOLERANCE:
-            warnings.append(
-                ValidationWarning(
-                    row_number=row_num,
-                    field="total_tax",
-                    message=f"Total tax \u20b9{total_tax} does not match sum of taxes \u20b9{expected_total}",
-                    severity="error",
-                )
-            )
-
-        gstin = r.get("supplier_gstin", "")
-        if not validate_gstin(gstin):
-            warnings.append(
-                ValidationWarning(
-                    row_number=row_num,
-                    field="supplier_gstin",
-                    message=f"Supplier GSTIN '{gstin}' is invalid",
-                    severity="error",
-                )
-            )
-
-    return warnings
+    """Cross-record and financial sanity validation for the GSTR-2B dataset."""
+    return _validate(records, "GSTR-2B")

@@ -1,25 +1,45 @@
-"""Pydantic v2 schemas for Excel report generation and download jobs."""
+"""Pydantic v2 schemas for Excel report generation and download."""
 
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
+
 from pydantic import BaseModel
+
+ReportSection = Literal[
+    "executive_summary",
+    "matched",
+    "mismatches",
+    "pr_only",
+    "gstr2b_only",
+    "duplicates",
+    "audit_log",
+]
+ALL_REPORT_SECTIONS: tuple[str, ...] = (
+    "executive_summary",
+    "matched",
+    "mismatches",
+    "pr_only",
+    "gstr2b_only",
+    "duplicates",
+    "audit_log",
+)
 
 
 class ReportGenerateRequest(BaseModel):
-    """Configuration options for report generation."""
+    """Which workbook tabs to include. ``None`` / empty means every section.
 
-    include_matched: bool = True
-    include_mismatches: bool = True
-    include_pr_only: bool = True
-    include_gstr2b_only: bool = True
-    include_reviewed: bool = True
+    The "Summary" and "All Records" tabs are always included.
+    """
+
+    sections: list[ReportSection] | None = None
 
 
 class ReportJobResponse(BaseModel):
-    """Status metadata for report generation job."""
+    """Report availability metadata; ``download_url`` streams a freshly generated workbook."""
 
     job_id: UUID
     session_id: UUID
-    status: str  # "pending", "generating", "ready", "failed"
+    status: str  # "ready"
     created_at: datetime
-    download_url: str | None
+    download_url: str

@@ -157,10 +157,10 @@ export default function Sidebar() {
         <div className="p-3 bg-slate-800/60 border border-slate-700/60 rounded-lg text-xs space-y-1">
           <div className="flex items-center gap-1.5 text-blue-400 font-semibold">
             <FileText className="w-3.5 h-3.5" />
-            <span>CGST Compliance</span>
+            <span>Reconciliation Aid</span>
           </div>
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            Rule 36(4) & Sec 16 ITC reconciliation engine for Chartered Accountants.
+            Matches Purchase Register with GSTR-2B. Credit eligibility remains a professional judgement.
           </p>
         </div>
       </div>

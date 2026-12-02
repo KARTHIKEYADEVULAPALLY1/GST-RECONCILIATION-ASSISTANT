@@ -68,13 +68,10 @@ export default function AuditLogPage() {
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <span className="font-bold text-sm tracking-wide">Immutable Audit Record</span>
-              <span className="bg-emerald-500/20 text-emerald-300 text-[10px] font-semibold px-2 py-0.5 rounded-full border border-emerald-500/30">
-                WORM Verified
-              </span>
+              <span className="font-bold text-sm tracking-wide">Append-only Audit Trail</span>
             </div>
             <p className="text-xs text-slate-300 mt-0.5">
-              All reconciliation overrides, approvals, and linkages are write-once, cryptographically tamper-evident under CGST Act Section 16 compliance.
+              Uploads, matching runs, review decisions, manual links, sign-offs and report downloads are recorded with user, time and IP. The database rejects edits and deletes of audit rows.
             </p>
           </div>
         </div>
@@ -96,7 +93,7 @@ export default function AuditLogPage() {
           </nav>
           <h2 className="text-xl font-bold text-gray-900">Session Audit Trail</h2>
           <p className="text-xs text-gray-500 mt-0.5">
-            Chronological forensic history of reviewer modifications and automated actions
+            Chronological history of user and system actions on this session
           </p>
         </div>
 

@@ -77,19 +77,72 @@ export function useRunMatching(sessionId: string) {
   const { success, error } = useToast();
 
   return useMutation({
-    mutationFn: () => sessionsApi.runMatching(sessionId),
-    onSuccess: (data) => {
+    mutationFn: (tolerance: string = '0.00') => sessionsApi.runMatching(sessionId, tolerance),
+    onSuccess: (summary) => {
       success(
-        `Matching completed! ${data.total_matched} matched, ${data.total_mismatches} mismatches identified.`,
-        'Matching Success'
+        `${summary.matched} matched, ${summary.amount_mismatch} mismatches, ` +
+          `${summary.pr_only} only in PR, ${summary.gstr2b_only} only in GSTR-2B.`,
+        'Matching complete'
       );
-      queryClient.invalidateQueries({ queryKey: reconciliationKeys.session(sessionId) });
-      queryClient.invalidateQueries({ queryKey: reconciliationKeys.summary(sessionId) });
       queryClient.invalidateQueries({ queryKey: reconciliationKeys.all });
     },
     onError: (err: Error) => {
       error(err.message || 'Error occurred while running matching engine', 'Matching Failed');
     },
+  });
+}
+
+// Upload rejections + cross-record validation warnings
+export function useValidationPreview(sessionId: string, enabled = true) {
+  return useQuery({
+    queryKey: [...reconciliationKeys.all, 'validation', sessionId] as const,
+    queryFn: () => sessionsApi.validationPreview(sessionId),
+    enabled: Boolean(sessionId) && enabled,
+  });
+}
+
+// Sign-off: complete (lock) or re-open a session
+export function useCompleteSession(sessionId: string) {
+  const queryClient = useQueryClient();
+  const { success, error } = useToast();
+  return useMutation({
+    mutationFn: ({ force, note }: { force?: boolean; note?: string }) =>
+      sessionsApi.complete(sessionId, Boolean(force), note),
+    onSuccess: () => {
+      success('Reconciliation signed off and locked', 'Session completed');
+      queryClient.invalidateQueries({ queryKey: reconciliationKeys.all });
+    },
+    onError: (err: Error) => error(err.message || 'Could not complete session', 'Sign-off blocked'),
+  });
+}
+
+export function useReopenSession(sessionId: string) {
+  const queryClient = useQueryClient();
+  const { success, error } = useToast();
+  return useMutation({
+    mutationFn: () => sessionsApi.reopen(sessionId),
+    onSuccess: () => {
+      success('Session re-opened for review', 'Session re-opened');
+      queryClient.invalidateQueries({ queryKey: reconciliationKeys.all });
+    },
+    onError: (err: Error) => error(err.message || 'Could not re-open session', 'Error'),
+  });
+}
+
+// Undo an accept/reject decision
+export function useResetReview(sessionId?: string) {
+  const queryClient = useQueryClient();
+  const { success, error } = useToast();
+  return useMutation({
+    mutationFn: (matchId: string) => reviewApi.reset(matchId),
+    onSuccess: () => {
+      success('Review decision undone', 'Reset');
+      if (sessionId) {
+        queryClient.invalidateQueries({ queryKey: reconciliationKeys.summary(sessionId) });
+      }
+      queryClient.invalidateQueries({ queryKey: reconciliationKeys.all });
+    },
+    onError: (err: Error) => error(err.message || 'Failed to reset review', 'Error'),
   });
 }
 

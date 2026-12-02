@@ -45,6 +45,8 @@ export interface ReconciliationSession {
   gstr2b_filename: string | null;
   pr_record_count: number | null;
   gstr2b_record_count: number | null;
+  match_tolerance?: string | null;
+  completed_at?: string | null;
   created_at: string;
   created_by: string;
 }
@@ -55,10 +57,12 @@ export interface PRRecordSummary {
   supplier_name: string | null;
   invoice_number: string;
   invoice_date: string | null;
+  document_type?: string | null;
   taxable_value: string;
   igst: string;
   cgst: string;
   sgst: string;
+  cess?: string;
   total_tax: string;
 }
 
@@ -70,16 +74,21 @@ export interface GSTR2BRecordSummary {
   invoice_date: string | null;
   document_type: string | null;
   reverse_charge: boolean;
+  place_of_supply?: string | null;
+  itc_availability?: string | null;
   taxable_value: string;
   igst: string;
   cgst: string;
   sgst: string;
+  cess?: string;
   total_tax: string;
 }
 
 export interface MatchResult {
   id: string;
   match_status: MatchStatus;
+  /** Matching-engine verdict; unchanged by reviewer actions. */
+  original_status?: MatchStatus | null;
   taxable_diff: string | null;
   tax_diff: string | null;
   mismatch_reason: string | null;
@@ -100,6 +109,12 @@ export interface SessionSummary {
   reviewed: number;
   reconciliation_rate: number;
   total_records?: number;
+  pending_review?: number;
+  pr_total_tax?: string;
+  gstr2b_total_tax?: string;
+  pr_only_tax?: string;
+  gstr2b_only_tax?: string;
+  mismatch_tax_diff?: string;
 }
 
 export interface PaginatedMatchResults {
@@ -133,13 +148,38 @@ export interface AuditLog {
 export interface ParseError {
   row_number: number;
   field: string;
-  raw_value: unknown;
+  raw_value?: unknown;
   message: string;
+  sheet?: string | null;
+  severity?: 'warning' | 'error';
 }
 
-export interface ValidationPreview {
+/** Response of the PR / GSTR-2B upload endpoints: the session plus row-level import results. */
+export interface UploadResponse extends ReconciliationSession {
   total_rows: number;
-  valid_rows: number;
+  imported_count: number;
+  rejected_row_count: number;
+  skipped_rows: number;
   errors: ParseError[];
-  warnings: ParseError[];
+  errors_truncated: boolean;
+  sheets_used: string[];
+  notices: string[];
 }
+
+export interface ValidationPreviewResponse {
+  pr_errors: ParseError[];
+  pr_warnings: ParseError[];
+  gstr2b_errors: ParseError[];
+  gstr2b_warnings: ParseError[];
+  pr_valid_count: number;
+  gstr2b_valid_count: number;
+}
+
+export type ReportSection =
+  | 'executive_summary'
+  | 'matched'
+  | 'mismatches'
+  | 'pr_only'
+  | 'gstr2b_only'
+  | 'duplicates'
+  | 'audit_log';

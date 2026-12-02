@@ -1,70 +1,72 @@
-"""Reconciliation session management, file uploads, automated matching, and summary statistics."""
+"""Reconciliation sessions: creation, file uploads, matching, results, summary and sign-off."""
 
 from datetime import datetime, timezone
 from decimal import Decimal
-import math
-from typing import Annotated, Optional
+from pathlib import PurePath
+from typing import Annotated, Any, Optional
 from uuid import UUID
 
-from fastapi import (
-    APIRouter,
-    Depends,
-    File,
-    HTTPException,
-    Query,
-    Request,
-    UploadFile,
-    status,
-)
-from sqlalchemy import delete, func, or_, select
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from sqlalchemy import delete, func, insert, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.config import settings
 from app.database import get_db
-from app.dependencies.auth import (
-    get_current_user,
-    require_admin,
-    require_reviewer_or_admin,
-)
+from app.dependencies.auth import get_current_user, require_admin, require_reviewer_or_admin
 from app.models.audit import AuditAction
 from app.models.reconciliation import (
     GSTR2BRecord,
     MatchResult,
-    MatchStatus,
     PRRecord,
     ReconciliationSession,
     SessionStatus,
 )
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.schemas.reconciliation import (
+    CompleteSessionRequest,
+    ImportRowError,
     MatchResultResponse,
     PaginatedMatchResults,
     PaginatedSessions,
     SessionCreate,
     SessionResponse,
     SessionSummary,
+    UploadResponse,
+    ValidationIssue,
     ValidationPreviewResponse,
 )
-from app.services.audit_service import write_audit_log
+from app.services.audit_service import client_ip, write_audit_log
 from app.services.ingestion.parser import (
+    SUPPORTED_EXTENSIONS,
     EmptyFileError,
     FileTooLargeError,
+    ParseResult,
     UnsupportedFileFormatError,
     parse_gstr2b_file,
     parse_pr_file,
 )
-from app.services.ingestion.validator import (
-    validate_gstr2b_records,
-    validate_pr_records,
-)
+from app.services.ingestion.validator import validate_gstr2b_records, validate_pr_records
 from app.services.matching.classifier import add_mismatch_context
-from app.services.matching.engine import (
-    MatchInput,
-    ReconciliationEngine,
+from app.services.matching.engine import MatchInput, ReconciliationEngine
+from app.services.session_service import (
+    category_filter,
+    compute_session_summary,
+    ensure_editable,
+    exceptions_first_order,
+    get_session_or_404,
+    page_count,
 )
 
 router = APIRouter()
 
+MAX_STORED_IMPORT_ERRORS = 500
+MAX_RETURNED_IMPORT_ERRORS = 500
+_READ_CHUNK = 1024 * 1024
+
+
+# ─── Sessions ───────────────────────────────────────────────────────────────────────────
 
 @router.post("/sessions", response_model=SessionResponse, status_code=status.HTTP_201_CREATED, summary="Create reconciliation session")
 async def create_session(
@@ -73,30 +75,34 @@ async def create_session(
     db: Annotated[AsyncSession, Depends(get_db)],
     request: Request,
 ) -> SessionResponse:
-    """Create a new monthly reconciliation session scoped to the tenant."""
-    # Check uniqueness of period within tenant
-    existing_query = select(ReconciliationSession).where(
-        ReconciliationSession.tenant_id == current_user.tenant_id,
-        ReconciliationSession.period_month == payload.period_month,
-        ReconciliationSession.period_year == payload.period_year,
+    """Create a new monthly reconciliation session scoped to the tenant (one per period)."""
+    existing = await db.execute(
+        select(ReconciliationSession.id).where(
+            ReconciliationSession.tenant_id == current_user.tenant_id,
+            ReconciliationSession.period_month == payload.period_month,
+            ReconciliationSession.period_year == payload.period_year,
+        )
     )
-    result = await db.execute(existing_query)
-    if result.scalar_one_or_none():
+    if existing.scalar_one_or_none():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Reconciliation session for period {payload.period_month}/{payload.period_year} already exists",
+            detail=f"Reconciliation session for period {payload.period_month:02d}/{payload.period_year} already exists",
         )
 
     session = ReconciliationSession(
         tenant_id=current_user.tenant_id,
         period_month=payload.period_month,
         period_year=payload.period_year,
-        name=payload.name.strip(),
+        name=payload.name,
         status=SessionStatus.DRAFT,
         created_by=current_user.id,
     )
     db.add(session)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Session for this period already exists") from None
 
     await write_audit_log(
         db,
@@ -107,10 +113,9 @@ async def create_session(
         entity_type="ReconciliationSession",
         entity_id=session.id,
         session_id=session.id,
-        new_value={"name": session.name, "period": f"{session.period_month}/{session.period_year}"},
-        ip_address=request.client.host if request.client else None,
+        new_value={"name": session.name, "period": f"{session.period_month:02d}/{session.period_year}"},
+        ip_address=client_ip(request),
     )
-
     await db.commit()
     await db.refresh(session)
     return SessionResponse.model_validate(session)
@@ -123,33 +128,28 @@ async def list_sessions(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ) -> PaginatedSessions:
-    """Retrieve paginated reconciliation sessions for the tenant."""
-    base_query = select(ReconciliationSession).where(
-        ReconciliationSession.tenant_id == current_user.tenant_id
-    )
-
-    count_stmt = select(func.count()).select_from(base_query.subquery())
-    total_count = (await db.execute(count_stmt)).scalar() or 0
-
-    stmt = (
-        base_query.order_by(
-            ReconciliationSession.period_year.desc(),
-            ReconciliationSession.period_month.desc(),
+    """Paginated reconciliation sessions for the tenant, newest period first."""
+    scope = ReconciliationSession.tenant_id == current_user.tenant_id
+    total = (await db.execute(select(func.count(ReconciliationSession.id)).where(scope))).scalar_one()
+    sessions = (
+        await db.execute(
+            select(ReconciliationSession)
+            .where(scope)
+            .order_by(
+                ReconciliationSession.period_year.desc(),
+                ReconciliationSession.period_month.desc(),
+                ReconciliationSession.id,
+            )
+            .offset((page - 1) * page_size)
+            .limit(page_size)
         )
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    )
-    result = await db.execute(stmt)
-    sessions = result.scalars().all()
-
-    total_pages = math.ceil(total_count / page_size) if total_count > 0 else 0
-
+    ).scalars().all()
     return PaginatedSessions(
         items=[SessionResponse.model_validate(s) for s in sessions],
-        total=total_count,
+        total=total,
         page=page,
         page_size=page_size,
-        total_pages=total_pages,
+        total_pages=page_count(total, page_size),
     )
 
 
@@ -159,16 +159,8 @@ async def get_session(
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> SessionResponse:
-    """Retrieve single reconciliation session by ID."""
-    stmt = select(ReconciliationSession).where(
-        ReconciliationSession.id == session_id,
-        ReconciliationSession.tenant_id == current_user.tenant_id,
-    )
-    result = await db.execute(stmt)
-    session = result.scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reconciliation session not found")
-    return SessionResponse.model_validate(session)
+    """Retrieve a single reconciliation session by ID."""
+    return SessionResponse.model_validate(await get_session_or_404(db, session_id, current_user.tenant_id))
 
 
 @router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete draft session")
@@ -176,246 +168,239 @@ async def delete_session(
     session_id: UUID,
     current_user: Annotated[User, Depends(require_admin)],
     db: Annotated[AsyncSession, Depends(get_db)],
+    request: Request,
 ):
-    """Delete a session if in DRAFT state (Admin only)."""
-    stmt = select(ReconciliationSession).where(
-        ReconciliationSession.id == session_id,
-        ReconciliationSession.tenant_id == current_user.tenant_id,
-    )
-    result = await db.execute(stmt)
-    session = result.scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reconciliation session not found")
-
+    """Delete a session that has not been matched yet (Admin only). The deletion is audited."""
+    session = await get_session_or_404(db, session_id, current_user.tenant_id)
     if session.status not in (SessionStatus.DRAFT, SessionStatus.FILES_UPLOADED):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Cannot delete session in status '{session.status.value}'. Only DRAFT or FILES_UPLOADED sessions can be deleted.",
+            detail=(
+                f"Cannot delete session in status '{session.status.value}'. "
+                "Only DRAFT or FILES_UPLOADED sessions can be deleted."
+            ),
         )
-
+    await write_audit_log(
+        db,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        action=AuditAction.SESSION_DELETED,
+        entity_type="ReconciliationSession",
+        entity_id=session.id,
+        old_value={"name": session.name, "period": f"{session.period_month:02d}/{session.period_year}"},
+        ip_address=client_ip(request),
+    )
     await db.delete(session)
     await db.commit()
     return None
 
 
-@router.post("/sessions/{session_id}/upload/pr", response_model=SessionResponse, summary="Upload Purchase Register")
+# ─── Uploads ────────────────────────────────────────────────────────────────────────────
+
+async def _read_upload(file: UploadFile) -> tuple[bytes, str]:
+    """Validate the extension and read at most MAX_UPLOAD_SIZE_MB without buffering more."""
+    filename = PurePath((file.filename or "").replace("\\", "/")).name or "upload"
+    if not filename.lower().endswith(SUPPORTED_EXTENSIONS):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file type for '{filename}'. Upload an .xlsx or .csv file.",
+        )
+    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+    chunks: list[bytes] = []
+    size = 0
+    while chunk := await file.read(_READ_CHUNK):
+        size += len(chunk)
+        if size > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"File exceeds the {settings.MAX_UPLOAD_SIZE_MB} MB upload limit",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks), filename[:255]
+
+
+def _parse_or_400(parser, file_bytes: bytes, filename: str) -> ParseResult:
+    try:
+        return parser(file_bytes, filename)
+    except FileTooLargeError as err:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(err)) from err
+    except (UnsupportedFileFormatError, EmptyFileError, ValueError) as err:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err)) from err
+
+
+async def _invalidate_matching(db: AsyncSession, session: ReconciliationSession) -> None:
+    """Re-uploading either file makes earlier match results meaningless: drop them."""
+    await db.execute(
+        delete(MatchResult).where(
+            MatchResult.session_id == session.id,
+            MatchResult.tenant_id == session.tenant_id,
+        )
+    )
+    session.match_tolerance = None
+    session.completed_at = None
+
+
+def _refresh_upload_status(session: ReconciliationSession) -> None:
+    has_pr = bool(session.pr_record_count)
+    has_2b = bool(session.gstr2b_record_count)
+    session.status = SessionStatus.FILES_UPLOADED if (has_pr and has_2b) else SessionStatus.DRAFT
+
+
+def _upload_response(session: ReconciliationSession, result: ParseResult) -> UploadResponse:
+    base = SessionResponse.model_validate(session).model_dump()
+    errors = [ImportRowError(**e.as_dict()) for e in result.errors[:MAX_RETURNED_IMPORT_ERRORS]]
+    return UploadResponse(
+        **base,
+        total_rows=result.total_rows,
+        imported_count=len(result.records),
+        rejected_row_count=result.rejected_row_count,
+        skipped_rows=result.skipped_rows,
+        errors=errors,
+        errors_truncated=len(result.errors) > MAX_RETURNED_IMPORT_ERRORS,
+        sheets_used=result.sheets_used,
+        notices=result.notices,
+    )
+
+
+async def _handle_upload(
+    *,
+    kind: str,
+    session_id: UUID,
+    file: UploadFile,
+    current_user: User,
+    db: AsyncSession,
+    request: Request,
+) -> UploadResponse:
+    session = await get_session_or_404(db, session_id, current_user.tenant_id, for_update=True)
+    ensure_editable(session)
+
+    file_bytes, filename = await _read_upload(file)
+    is_pr = kind == "pr"
+    result = _parse_or_400(parse_pr_file if is_pr else parse_gstr2b_file, file_bytes, filename)
+
+    model = PRRecord if is_pr else GSTR2BRecord
+    await _invalidate_matching(db, session)
+    await db.execute(delete(model).where(model.session_id == session.id, model.tenant_id == current_user.tenant_id))
+
+    if result.records:
+        # ORM bulk INSERT (executemany) — far faster than per-row db.add() on large files.
+        rows: list[dict[str, Any]] = [
+            {**r, "session_id": session.id, "tenant_id": current_user.tenant_id} for r in result.records
+        ]
+        await db.execute(insert(model), rows)
+
+    stored_errors = [e.as_dict() for e in result.errors[:MAX_STORED_IMPORT_ERRORS]]
+    if is_pr:
+        session.pr_filename = filename
+        session.pr_record_count = len(result.records)
+        session.pr_import_errors = stored_errors
+    else:
+        session.gstr2b_filename = filename
+        session.gstr2b_record_count = len(result.records)
+        session.gstr2b_import_errors = stored_errors
+    _refresh_upload_status(session)
+
+    await write_audit_log(
+        db,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        action=AuditAction.FILE_UPLOADED,
+        entity_type="PRRecord" if is_pr else "GSTR2BRecord",
+        session_id=session.id,
+        new_value={
+            "filename": filename,
+            "total_rows": result.total_rows,
+            "records_count": len(result.records),
+            "rejected_rows": result.rejected_row_count,
+            "errors_count": len(result.errors),
+            "sheets": result.sheets_used,
+        },
+        ip_address=client_ip(request),
+    )
+    await db.commit()
+    await db.refresh(session)
+    return _upload_response(session, result)
+
+
+@router.post("/sessions/{session_id}/upload/pr", response_model=UploadResponse, summary="Upload Purchase Register")
 async def upload_pr(
     session_id: UUID,
     current_user: Annotated[User, Depends(require_reviewer_or_admin)],
     db: Annotated[AsyncSession, Depends(get_db)],
     request: Request,
     file: UploadFile = File(...),
-) -> SessionResponse:
-    """Upload and parse client Purchase Register spreadsheet."""
-    stmt = select(ReconciliationSession).where(
-        ReconciliationSession.id == session_id,
-        ReconciliationSession.tenant_id == current_user.tenant_id,
-    )
-    result = await db.execute(stmt)
-    session = result.scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reconciliation session not found")
-
-    file_bytes = await file.read()
-    filename = file.filename or "pr_upload.xlsx"
-
-    try:
-        parse_result = parse_pr_file(file_bytes, filename)
-    except (FileTooLargeError, UnsupportedFileFormatError, EmptyFileError, ValueError) as err:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err))
-
-    # Clear old records for this session
-    await db.execute(
-        delete(PRRecord).where(
-            PRRecord.session_id == session.id,
-            PRRecord.tenant_id == current_user.tenant_id,
-        )
-    )
-
-    # Insert parsed PR rows
-    for r in parse_result.records:
-        rec = PRRecord(
-            session_id=session.id,
-            tenant_id=current_user.tenant_id,
-            row_number=r["row_number"],
-            supplier_gstin=r["supplier_gstin"],
-            supplier_name=r.get("supplier_name"),
-            invoice_number=r["invoice_number"],
-            invoice_number_normalized=r["invoice_number_normalized"],
-            invoice_date=r.get("invoice_date"),
-            taxable_value=r["taxable_value"],
-            igst=r.get("igst", Decimal("0.00")),
-            cgst=r.get("cgst", Decimal("0.00")),
-            sgst=r.get("sgst", Decimal("0.00")),
-            total_tax=r["total_tax"],
-            raw_data=r.get("raw_data"),
-        )
-        db.add(rec)
-
-    session.pr_filename = filename
-    session.pr_record_count = len(parse_result.records)
-
-    # Update session status
-    if session.gstr2b_filename:
-        session.status = SessionStatus.FILES_UPLOADED
-    else:
-        session.status = SessionStatus.DRAFT
-
-    await write_audit_log(
-        db,
-        tenant_id=current_user.tenant_id,
-        user_id=current_user.id,
-        user_email=current_user.email,
-        action=AuditAction.FILE_UPLOADED,
-        entity_type="PRRecord",
-        session_id=session.id,
-        new_value={"filename": filename, "records_count": len(parse_result.records), "errors_count": len(parse_result.errors)},
-        ip_address=request.client.host if request.client else None,
-    )
-
-    await db.commit()
-    await db.refresh(session)
-    return SessionResponse.model_validate(session)
+) -> UploadResponse:
+    """Upload and parse the client's Purchase Register. Replaces any earlier PR upload and
+    clears previous match results. Rows that cannot be imported are returned in ``errors``."""
+    return await _handle_upload(kind="pr", session_id=session_id, file=file, current_user=current_user, db=db, request=request)
 
 
-@router.post("/sessions/{session_id}/upload/gstr2b", response_model=SessionResponse, summary="Upload GSTR-2B file")
+@router.post("/sessions/{session_id}/upload/gstr2b", response_model=UploadResponse, summary="Upload GSTR-2B file")
 async def upload_gstr2b(
     session_id: UUID,
     current_user: Annotated[User, Depends(require_reviewer_or_admin)],
     db: Annotated[AsyncSession, Depends(get_db)],
     request: Request,
     file: UploadFile = File(...),
-) -> SessionResponse:
-    """Upload and parse government GSTR-2B spreadsheet."""
-    stmt = select(ReconciliationSession).where(
-        ReconciliationSession.id == session_id,
-        ReconciliationSession.tenant_id == current_user.tenant_id,
-    )
-    result = await db.execute(stmt)
-    session = result.scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reconciliation session not found")
-
-    file_bytes = await file.read()
-    filename = file.filename or "gstr2b_upload.xlsx"
-
-    try:
-        parse_result = parse_gstr2b_file(file_bytes, filename)
-    except (FileTooLargeError, UnsupportedFileFormatError, EmptyFileError, ValueError) as err:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err))
-
-    # Clear old records for this session
-    await db.execute(
-        delete(GSTR2BRecord).where(
-            GSTR2BRecord.session_id == session.id,
-            GSTR2BRecord.tenant_id == current_user.tenant_id,
-        )
-    )
-
-    for r in parse_result.records:
-        rec = GSTR2BRecord(
-            session_id=session.id,
-            tenant_id=current_user.tenant_id,
-            supplier_gstin=r["supplier_gstin"],
-            supplier_name=r.get("supplier_name"),
-            invoice_number=r["invoice_number"],
-            invoice_number_normalized=r["invoice_number_normalized"],
-            invoice_date=r.get("invoice_date"),
-            document_type=r.get("document_type"),
-            reverse_charge=r.get("reverse_charge", False),
-            place_of_supply=r.get("place_of_supply"),
-            taxable_value=r["taxable_value"],
-            igst=r.get("igst", Decimal("0.00")),
-            cgst=r.get("cgst", Decimal("0.00")),
-            sgst=r.get("sgst", Decimal("0.00")),
-            total_tax=r["total_tax"],
-            raw_data=r.get("raw_data"),
-        )
-        db.add(rec)
-
-    session.gstr2b_filename = filename
-    session.gstr2b_record_count = len(parse_result.records)
-
-    if session.pr_filename:
-        session.status = SessionStatus.FILES_UPLOADED
-    else:
-        session.status = SessionStatus.DRAFT
-
-    await write_audit_log(
-        db,
-        tenant_id=current_user.tenant_id,
-        user_id=current_user.id,
-        user_email=current_user.email,
-        action=AuditAction.FILE_UPLOADED,
-        entity_type="GSTR2BRecord",
-        session_id=session.id,
-        new_value={"filename": filename, "records_count": len(parse_result.records), "errors_count": len(parse_result.errors)},
-        ip_address=request.client.host if request.client else None,
-    )
-
-    await db.commit()
-    await db.refresh(session)
-    return SessionResponse.model_validate(session)
+) -> UploadResponse:
+    """Upload a GSTR-2B statement (portal Excel export or flat .xlsx/.csv)."""
+    return await _handle_upload(kind="gstr2b", session_id=session_id, file=file, current_user=current_user, db=db, request=request)
 
 
-@router.get("/sessions/{session_id}/validation-preview", response_model=ValidationPreviewResponse, summary="Preview validation warnings")
+@router.get("/sessions/{session_id}/validation-preview", response_model=ValidationPreviewResponse, summary="Preview import errors and validation warnings")
 async def validation_preview(
     session_id: UUID,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> ValidationPreviewResponse:
-    """Preview cross-record validation warnings on loaded PR and GSTR-2B data."""
-    pr_stmt = select(PRRecord).where(
-        PRRecord.session_id == session_id,
-        PRRecord.tenant_id == current_user.tenant_id,
+    """Rows rejected at import plus cross-record checks (duplicates, tax-head and total checks)."""
+    session = await get_session_or_404(db, session_id, current_user.tenant_id)
+
+    pr_cols = (
+        PRRecord.row_number, PRRecord.supplier_gstin, PRRecord.invoice_number,
+        PRRecord.invoice_number_normalized, PRRecord.invoice_date, PRRecord.document_type,
+        PRRecord.taxable_value, PRRecord.igst, PRRecord.cgst, PRRecord.sgst, PRRecord.cess, PRRecord.total_tax,
     )
-    pr_rows = (await db.execute(pr_stmt)).scalars().all()
-
-    gstr_stmt = select(GSTR2BRecord).where(
-        GSTR2BRecord.session_id == session_id,
-        GSTR2BRecord.tenant_id == current_user.tenant_id,
+    gstr_cols = (
+        GSTR2BRecord.row_number, GSTR2BRecord.supplier_gstin, GSTR2BRecord.invoice_number,
+        GSTR2BRecord.invoice_number_normalized, GSTR2BRecord.invoice_date, GSTR2BRecord.document_type,
+        GSTR2BRecord.itc_availability, GSTR2BRecord.taxable_value, GSTR2BRecord.igst, GSTR2BRecord.cgst,
+        GSTR2BRecord.sgst, GSTR2BRecord.cess, GSTR2BRecord.total_tax,
     )
-    gstr_rows = (await db.execute(gstr_stmt)).scalars().all()
+    pr_rows = (await db.execute(select(*pr_cols).where(PRRecord.session_id == session.id, PRRecord.tenant_id == current_user.tenant_id))).mappings().all()
+    gstr_rows = (await db.execute(select(*gstr_cols).where(GSTR2BRecord.session_id == session.id, GSTR2BRecord.tenant_id == current_user.tenant_id))).mappings().all()
 
-    pr_dicts = [
-        {
-            "row_number": r.row_number,
-            "supplier_gstin": r.supplier_gstin,
-            "invoice_number": r.invoice_number,
-            "invoice_number_normalized": r.invoice_number_normalized,
-            "taxable_value": r.taxable_value,
-            "igst": r.igst,
-            "cgst": r.cgst,
-            "sgst": r.sgst,
-            "total_tax": r.total_tax,
-        }
-        for r in pr_rows
-    ]
-
-    gstr_dicts = [
-        {
-            "supplier_gstin": r.supplier_gstin,
-            "invoice_number": r.invoice_number,
-            "invoice_number_normalized": r.invoice_number_normalized,
-            "taxable_value": r.taxable_value,
-            "igst": r.igst,
-            "cgst": r.cgst,
-            "sgst": r.sgst,
-            "total_tax": r.total_tax,
-        }
-        for r in gstr_rows
-    ]
-
-    pr_warnings = validate_pr_records(pr_dicts)
-    gstr_warnings = validate_gstr2b_records(gstr_dicts)
+    pr_warnings = validate_pr_records([dict(r) for r in pr_rows])
+    gstr_warnings = validate_gstr2b_records([dict(r) for r in gstr_rows])
 
     return ValidationPreviewResponse(
-        pr_errors=[],
-        pr_warnings=[{"row_number": w.row_number, "field": w.field, "message": w.message, "severity": w.severity} for w in pr_warnings],
-        gstr2b_errors=[],
-        gstr2b_warnings=[{"row_number": w.row_number, "field": w.field, "message": w.message, "severity": w.severity} for w in gstr_warnings],
+        pr_errors=[ImportRowError(**e) for e in (session.pr_import_errors or [])],
+        pr_warnings=[ValidationIssue(**w.as_dict()) for w in pr_warnings],
+        gstr2b_errors=[ImportRowError(**e) for e in (session.gstr2b_import_errors or [])],
+        gstr2b_warnings=[ValidationIssue(**w.as_dict()) for w in gstr_warnings],
         pr_valid_count=len(pr_rows),
         gstr2b_valid_count=len(gstr_rows),
+    )
+
+
+# ─── Matching ───────────────────────────────────────────────────────────────────────────
+
+def _to_input(r: PRRecord | GSTR2BRecord) -> MatchInput:
+    return MatchInput(
+        id=str(r.id),
+        supplier_gstin=r.supplier_gstin,
+        invoice_number_normalized=r.invoice_number_normalized,
+        taxable_value=r.taxable_value,
+        total_tax=r.total_tax,
+        document_type=r.document_type,
+        reverse_charge=getattr(r, "reverse_charge", False),
+        igst=r.igst,
+        cgst=r.cgst,
+        sgst=r.sgst,
+        cess=r.cess,
+        invoice_date=r.invoice_date,
     )
 
 
@@ -425,40 +410,31 @@ async def run_matching(
     current_user: Annotated[User, Depends(require_reviewer_or_admin)],
     db: Annotated[AsyncSession, Depends(get_db)],
     request: Request,
-    tolerance: Decimal = Query(Decimal("0.00"), ge=Decimal("0.00"), description="Allowed rupee difference tolerance"),
+    tolerance: Decimal = Query(
+        Decimal("0.00"),
+        ge=Decimal("0.00"),
+        description="Allowed rupee difference per amount (taxable value and total tax), e.g. 1.00 for round-off",
+    ),
 ) -> SessionSummary:
-    """Execute Level-1 deterministic reconciliation matching between PR and GSTR-2B."""
-    stmt = select(ReconciliationSession).where(
-        ReconciliationSession.id == session_id,
-        ReconciliationSession.tenant_id == current_user.tenant_id,
-    )
-    result = await db.execute(stmt)
-    session = result.scalar_one_or_none()
-    if not session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reconciliation session not found")
+    """Execute deterministic Level-1 matching. Re-running replaces earlier results and reviews."""
+    if tolerance > settings.MAX_MATCH_TOLERANCE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Tolerance cannot exceed ₹{settings.MAX_MATCH_TOLERANCE}",
+        )
+    tolerance = tolerance.quantize(Decimal("0.01"))
 
-    # Load all PR records
-    pr_stmt = select(PRRecord).where(
-        PRRecord.session_id == session.id,
-        PRRecord.tenant_id == current_user.tenant_id,
-    )
-    pr_records = (await db.execute(pr_stmt)).scalars().all()
+    session = await get_session_or_404(db, session_id, current_user.tenant_id, for_update=True)
+    ensure_editable(session)
 
-    # Load all GSTR-2B records
-    gstr_stmt = select(GSTR2BRecord).where(
-        GSTR2BRecord.session_id == session.id,
-        GSTR2BRecord.tenant_id == current_user.tenant_id,
-    )
-    gstr_records = (await db.execute(gstr_stmt)).scalars().all()
+    pr_records = (await db.execute(select(PRRecord).where(PRRecord.session_id == session.id, PRRecord.tenant_id == current_user.tenant_id))).scalars().all()
+    gstr_records = (await db.execute(select(GSTR2BRecord).where(GSTR2BRecord.session_id == session.id, GSTR2BRecord.tenant_id == current_user.tenant_id))).scalars().all()
 
     if not pr_records and not gstr_records:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot run matching: session has neither Purchase Register nor GSTR-2B records loaded",
         )
-
-    session.status = SessionStatus.MATCHING_IN_PROGRESS
-    await db.flush()
 
     await write_audit_log(
         db,
@@ -468,68 +444,42 @@ async def run_matching(
         action=AuditAction.MATCHING_STARTED,
         entity_type="ReconciliationSession",
         session_id=session.id,
-        new_value={"tolerance": str(tolerance)},
-        ip_address=request.client.host if request.client else None,
+        new_value={"tolerance": str(tolerance), "pr_records": len(pr_records), "gstr2b_records": len(gstr_records)},
+        ip_address=client_ip(request),
     )
 
-    # Convert to MatchInput dataclasses
-    pr_inputs = [
-        MatchInput(
-            id=str(r.id),
-            supplier_gstin=r.supplier_gstin,
-            invoice_number_normalized=r.invoice_number_normalized,
-            taxable_value=r.taxable_value,
-            total_tax=r.total_tax,
-        )
-        for r in pr_records
-    ]
-
-    gstr_inputs = [
-        MatchInput(
-            id=str(r.id),
-            supplier_gstin=r.supplier_gstin,
-            invoice_number_normalized=r.invoice_number_normalized,
-            taxable_value=r.taxable_value,
-            total_tax=r.total_tax,
-            document_type=r.document_type,
-            reverse_charge=r.reverse_charge,
-        )
-        for r in gstr_records
-    ]
-
+    outputs = ReconciliationEngine(tolerance=tolerance).run(
+        [_to_input(r) for r in pr_records], [_to_input(r) for r in gstr_records]
+    )
     gstr_by_id = {str(r.id): r for r in gstr_records}
 
-    # Run engine
-    engine = ReconciliationEngine(tolerance=tolerance)
-    match_outputs = engine.run(pr_inputs, gstr_inputs)
-
-    # Clear existing match results for session
-    await db.execute(
-        delete(MatchResult).where(
-            MatchResult.session_id == session.id,
-            MatchResult.tenant_id == current_user.tenant_id,
+    await db.execute(delete(MatchResult).where(MatchResult.session_id == session.id, MatchResult.tenant_id == current_user.tenant_id))
+    if outputs:
+        await db.execute(
+            insert(MatchResult),
+            [
+                {
+                    "session_id": session.id,
+                    "tenant_id": current_user.tenant_id,
+                    "pr_record_id": UUID(o.pr_record_id) if o.pr_record_id else None,
+                    "gstr2b_record_id": UUID(o.gstr2b_record_id) if o.gstr2b_record_id else None,
+                    "match_status": o.match_status,
+                    "original_status": o.match_status,
+                    "taxable_diff": o.taxable_diff,
+                    "tax_diff": o.tax_diff,
+                    "mismatch_reason": add_mismatch_context(
+                        o.mismatch_reason, gstr_by_id.get(o.gstr2b_record_id) if o.gstr2b_record_id else None
+                    ),
+                }
+                for o in outputs
+            ],
         )
-    )
-
-    # Persist match outcomes
-    for out in match_outputs:
-        gstr_rec = gstr_by_id.get(out.gstr2b_record_id) if out.gstr2b_record_id else None
-        enriched_reason = add_mismatch_context(out.mismatch_reason, gstr_rec)
-
-        mr = MatchResult(
-            session_id=session.id,
-            tenant_id=current_user.tenant_id,
-            pr_record_id=UUID(out.pr_record_id) if out.pr_record_id else None,
-            gstr2b_record_id=UUID(out.gstr2b_record_id) if out.gstr2b_record_id else None,
-            match_status=out.match_status,
-            taxable_diff=out.taxable_diff,
-            tax_diff=out.tax_diff,
-            mismatch_reason=enriched_reason,
-        )
-        db.add(mr)
 
     session.status = SessionStatus.REVIEW_PENDING
+    session.match_tolerance = tolerance
+    session.completed_at = None
 
+    summary = await compute_session_summary(db, session.id, current_user.tenant_id)
     await write_audit_log(
         db,
         tenant_id=current_user.tenant_id,
@@ -538,14 +488,18 @@ async def run_matching(
         action=AuditAction.MATCHING_COMPLETED,
         entity_type="ReconciliationSession",
         session_id=session.id,
-        new_value={"total_results": len(match_outputs)},
-        ip_address=request.client.host if request.client else None,
+        new_value={
+            "total_results": len(outputs),
+            "matched": summary.matched,
+            "amount_mismatch": summary.amount_mismatch,
+            "pr_only": summary.pr_only,
+            "gstr2b_only": summary.gstr2b_only,
+            "duplicates": summary.duplicates,
+        },
+        ip_address=client_ip(request),
     )
-
     await db.commit()
-
-    # Build and return summary
-    return await get_session_summary(session_id, current_user, db)
+    return summary
 
 
 @router.get("/sessions/{session_id}/results", response_model=PaginatedMatchResults, summary="List match results")
@@ -555,158 +509,58 @@ async def list_match_results(
     db: Annotated[AsyncSession, Depends(get_db)],
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
-    status: Optional[str] = Query(None, description="Filter by match status or category"),
+    status_filter: Optional[str] = Query(
+        None,
+        alias="status",
+        description="Category (matched, mismatch, pr_only, gstr2b_only, duplicates, reviewed, pending) or a raw match status",
+    ),
     match_status: Optional[str] = Query(None, description="Alias for status filter"),
-    search: Optional[str] = Query(None, description="Search query by GSTIN, invoice number, supplier name"),
+    search: Optional[str] = Query(None, max_length=100, description="Search GSTIN, invoice number or supplier name"),
 ) -> PaginatedMatchResults:
-    """Retrieve paginated match results with associated PR and GSTR-2B data."""
-    base_query = select(MatchResult).where(
+    """Paginated match results (exceptions first) with their PR and GSTR-2B records."""
+    await get_session_or_404(db, session_id, current_user.tenant_id)
+    query = select(MatchResult).where(
         MatchResult.session_id == session_id,
         MatchResult.tenant_id == current_user.tenant_id,
     )
-
-    filter_val = (status or match_status or "").strip().lower()
-    if filter_val and filter_val != "all":
-        if filter_val == "reviewed":
-            base_query = base_query.where(
-                or_(
-                    MatchResult.match_status.in_([
-                        MatchStatus.ACCEPTED_BY_REVIEWER,
-                        MatchStatus.REJECTED_BY_REVIEWER,
-                        MatchStatus.MANUALLY_LINKED,
-                    ]),
-                    MatchResult.reviewed_at.is_not(None),
-                )
-            )
-        elif filter_val in ("mismatch", "amount_mismatch"):
-            # Include direct mismatches and reviewed items that were mismatches
-            base_query = base_query.where(
-                or_(
-                    MatchResult.match_status.in_([
-                        MatchStatus.AMOUNT_MISMATCH,
-                        MatchStatus.INVOICE_NO_MISMATCH,
-                    ]),
-                    (
-                        (MatchResult.pr_record_id.is_not(None))
-                        & (MatchResult.gstr2b_record_id.is_not(None))
-                        & (
-                            (MatchResult.taxable_diff.is_not(None) & (MatchResult.taxable_diff != Decimal("0.00")))
-                            | (MatchResult.tax_diff.is_not(None) & (MatchResult.tax_diff != Decimal("0.00")))
-                        )
-                    ),
-                )
-            )
-        elif filter_val == "matched":
-            # Include direct matches, tolerance matches, and reviewed items that were matches
-            base_query = base_query.where(
-                or_(
-                    MatchResult.match_status.in_([
-                        MatchStatus.MATCHED,
-                        MatchStatus.MATCHED_WITH_TOLERANCE,
-                    ]),
-                    (
-                        (MatchResult.pr_record_id.is_not(None))
-                        & (MatchResult.gstr2b_record_id.is_not(None))
-                        & (MatchResult.match_status != MatchStatus.MANUALLY_LINKED)
-                        & (
-                            (MatchResult.taxable_diff.is_(None) | (MatchResult.taxable_diff == Decimal("0.00")))
-                            & (MatchResult.tax_diff.is_(None) | (MatchResult.tax_diff == Decimal("0.00")))
-                        )
-                        & (
-                            MatchResult.mismatch_reason.is_(None)
-                            | ~MatchResult.mismatch_reason.ilike("%difference%")
-                        )
-                    ),
-                )
-            )
-        elif filter_val == "pr_only":
-            # Include PR only items (even if accepted/rejected)
-            base_query = base_query.where(
-                or_(
-                    MatchResult.match_status == MatchStatus.PR_ONLY,
-                    (
-                        (MatchResult.pr_record_id.is_not(None))
-                        & (MatchResult.gstr2b_record_id.is_(None))
-                        & (
-                            MatchResult.mismatch_reason.is_(None)
-                            | ~MatchResult.mismatch_reason.ilike("%duplicate%")
-                        )
-                    ),
-                )
-            )
-        elif filter_val == "gstr2b_only":
-            # Include GSTR-2B only items (even if accepted/rejected)
-            base_query = base_query.where(
-                or_(
-                    MatchResult.match_status == MatchStatus.GSTR2B_ONLY,
-                    (
-                        (MatchResult.pr_record_id.is_(None))
-                        & (MatchResult.gstr2b_record_id.is_not(None))
-                        & (
-                            MatchResult.mismatch_reason.is_(None)
-                            | ~MatchResult.mismatch_reason.ilike("%duplicate%")
-                        )
-                    ),
-                )
-            )
-        elif filter_val in ("duplicate", "duplicates"):
-            base_query = base_query.where(
-                or_(
-                    MatchResult.match_status.in_([
-                        MatchStatus.DUPLICATE_IN_PR,
-                        MatchStatus.DUPLICATE_IN_GSTR2B,
-                    ]),
-                    MatchResult.mismatch_reason.ilike("%duplicate%"),
-                )
-            )
-        else:
-            # Fallback to direct MatchStatus enum match if valid enum string
-            try:
-                ms = MatchStatus(filter_val)
-                base_query = base_query.where(MatchResult.match_status == ms)
-            except ValueError:
-                pass
+    clause = category_filter(status_filter or match_status)
+    if clause is not None:
+        query = query.where(clause)
 
     if search and search.strip():
-        term = f"%{search.strip().lower()}%"
-        base_query = (
-            base_query.join(MatchResult.pr_record, isouter=True)
-            .join(MatchResult.gstr2b_record, isouter=True)
+        escaped = search.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        term = f"%{escaped}%"
+        query = (
+            query.outerjoin(PRRecord, PRRecord.id == MatchResult.pr_record_id)
+            .outerjoin(GSTR2BRecord, GSTR2BRecord.id == MatchResult.gstr2b_record_id)
             .where(
                 or_(
-                    func.lower(PRRecord.supplier_gstin).like(term),
-                    func.lower(PRRecord.supplier_name).like(term),
-                    func.lower(PRRecord.invoice_number).like(term),
-                    func.lower(GSTR2BRecord.supplier_gstin).like(term),
-                    func.lower(GSTR2BRecord.supplier_name).like(term),
-                    func.lower(GSTR2BRecord.invoice_number).like(term),
+                    func.lower(PRRecord.supplier_gstin).like(term, escape="\\"),
+                    func.lower(PRRecord.supplier_name).like(term, escape="\\"),
+                    func.lower(PRRecord.invoice_number).like(term, escape="\\"),
+                    func.lower(GSTR2BRecord.supplier_gstin).like(term, escape="\\"),
+                    func.lower(GSTR2BRecord.supplier_name).like(term, escape="\\"),
+                    func.lower(GSTR2BRecord.invoice_number).like(term, escape="\\"),
                 )
             )
         )
 
-    count_stmt = select(func.count()).select_from(base_query.subquery())
-    total_count = (await db.execute(count_stmt)).scalar() or 0
-
-    stmt = (
-        base_query.options(
-            selectinload(MatchResult.pr_record),
-            selectinload(MatchResult.gstr2b_record),
+    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
+    items = (
+        await db.execute(
+            query.options(selectinload(MatchResult.pr_record), selectinload(MatchResult.gstr2b_record))
+            .order_by(*exceptions_first_order())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
         )
-        .order_by(MatchResult.created_at.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    )
-    result = await db.execute(stmt)
-    items = result.scalars().all()
-
-    total_pages = math.ceil(total_count / page_size) if total_count > 0 else 0
+    ).scalars().all()
 
     return PaginatedMatchResults(
         items=[MatchResultResponse.model_validate(item) for item in items],
-        total=total_count,
+        total=total,
         page=page,
         page_size=page_size,
-        total_pages=total_pages,
+        total_pages=page_count(total, page_size),
     )
 
 
@@ -716,94 +570,89 @@ async def get_session_summary(
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> SessionSummary:
-    """Calculate aggregate counts and reconciliation rate for the session."""
-    pr_count_stmt = select(func.count(PRRecord.id)).where(
-        PRRecord.session_id == session_id,
-        PRRecord.tenant_id == current_user.tenant_id,
-    )
-    gstr_count_stmt = select(func.count(GSTR2BRecord.id)).where(
-        GSTR2BRecord.session_id == session_id,
-        GSTR2BRecord.tenant_id == current_user.tenant_id,
-    )
+    """Aggregate counts, review progress, tax exposure and reconciliation rate."""
+    await get_session_or_404(db, session_id, current_user.tenant_id)
+    return await compute_session_summary(db, session_id, current_user.tenant_id)
 
-    total_pr = (await db.execute(pr_count_stmt)).scalar() or 0
-    total_gstr2b = (await db.execute(gstr_count_stmt)).scalar() or 0
 
-    # Fetch all match results for this session to compute aggregate & underlying counts
-    matches_stmt = select(MatchResult).where(
-        MatchResult.session_id == session_id,
-        MatchResult.tenant_id == current_user.tenant_id,
-    )
-    matches = (await db.execute(matches_stmt)).scalars().all()
-    total_records = len(matches)
+# ─── Sign-off ───────────────────────────────────────────────────────────────────────────
 
-    matched = 0
-    amount_mismatch = 0
-    pr_only = 0
-    gstr2b_only = 0
-    duplicates = 0
-    reviewed = 0
+@router.post("/sessions/{session_id}/complete", response_model=SessionResponse, summary="Sign off (complete) a session")
+async def complete_session(
+    session_id: UUID,
+    payload: CompleteSessionRequest,
+    current_user: Annotated[User, Depends(require_reviewer_or_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    request: Request,
+) -> SessionResponse:
+    """Mark the reconciliation as complete and lock it against further changes.
 
-    for m in matches:
-        # Check reviewed
-        is_rev = (
-            m.match_status in (
-                MatchStatus.ACCEPTED_BY_REVIEWER,
-                MatchStatus.REJECTED_BY_REVIEWER,
-                MatchStatus.MANUALLY_LINKED,
-            )
-            or m.reviewed_at is not None
+    Every exception (mismatch, PR-only, GSTR-2B-only, duplicate) must be reviewed first;
+    an Administrator may override with ``force=true`` (recorded in the audit trail).
+    """
+    session = await get_session_or_404(db, session_id, current_user.tenant_id, for_update=True)
+    if session.status != SessionStatus.REVIEW_PENDING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Only sessions awaiting review can be completed (current status: {session.status.value})",
         )
-        if is_rev:
-            reviewed += 1
+    summary = await compute_session_summary(db, session.id, current_user.tenant_id)
+    if summary.pending_review and not (payload.force and current_user.role == UserRole.ADMIN):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"{summary.pending_review} exception(s) are still unreviewed. Review them first"
+                " (an Administrator can force completion)."
+            ),
+        )
 
-        # Determine underlying category so review/accept doesn't zero it out
-        if m.match_status in (MatchStatus.MATCHED, MatchStatus.MATCHED_WITH_TOLERANCE):
-            matched += 1
-        elif m.match_status in (MatchStatus.AMOUNT_MISMATCH, MatchStatus.INVOICE_NO_MISMATCH):
-            amount_mismatch += 1
-        elif m.match_status == MatchStatus.PR_ONLY:
-            pr_only += 1
-        elif m.match_status == MatchStatus.GSTR2B_ONLY:
-            gstr2b_only += 1
-        elif m.match_status in (MatchStatus.DUPLICATE_IN_PR, MatchStatus.DUPLICATE_IN_GSTR2B):
-            duplicates += 1
-        else:
-            # Reviewed item (ACCEPTED_BY_REVIEWER, REJECTED_BY_REVIEWER, MANUALLY_LINKED)
-            reason_lower = (m.mismatch_reason or "").lower()
-            if m.pr_record_id is not None and m.gstr2b_record_id is None:
-                if "duplicate" in reason_lower:
-                    duplicates += 1
-                else:
-                    pr_only += 1
-            elif m.pr_record_id is None and m.gstr2b_record_id is not None:
-                if "duplicate" in reason_lower:
-                    duplicates += 1
-                else:
-                    gstr2b_only += 1
-            elif m.pr_record_id is not None and m.gstr2b_record_id is not None:
-                has_diff = (
-                    (m.taxable_diff is not None and m.taxable_diff != Decimal("0.00"))
-                    or (m.tax_diff is not None and m.tax_diff != Decimal("0.00"))
-                )
-                if has_diff or "difference" in reason_lower or "mismatch" in reason_lower:
-                    amount_mismatch += 1
-                else:
-                    matched += 1
-            else:
-                matched += 1
-
-    reconciliation_rate = float(round((matched / total_pr * 100), 2)) if total_pr > 0 else 0.0
-
-    return SessionSummary(
-        total_pr=total_pr,
-        total_gstr2b=total_gstr2b,
-        matched=matched,
-        amount_mismatch=amount_mismatch,
-        pr_only=pr_only,
-        gstr2b_only=gstr2b_only,
-        duplicates=duplicates,
-        reviewed=reviewed,
-        reconciliation_rate=reconciliation_rate,
-        total_records=total_records,
+    session.status = SessionStatus.COMPLETED
+    session.completed_at = datetime.now(timezone.utc)
+    await write_audit_log(
+        db,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        action=AuditAction.SESSION_COMPLETED,
+        entity_type="ReconciliationSession",
+        entity_id=session.id,
+        session_id=session.id,
+        new_value={
+            "forced": bool(payload.force and summary.pending_review),
+            "pending_review": summary.pending_review,
+            "note": payload.note,
+        },
+        ip_address=client_ip(request),
     )
+    await db.commit()
+    await db.refresh(session)
+    return SessionResponse.model_validate(session)
+
+
+@router.post("/sessions/{session_id}/reopen", response_model=SessionResponse, summary="Re-open a completed session")
+async def reopen_session(
+    session_id: UUID,
+    current_user: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    request: Request,
+) -> SessionResponse:
+    """Unlock a completed session for further review (Admin only, audited)."""
+    session = await get_session_or_404(db, session_id, current_user.tenant_id, for_update=True)
+    if session.status != SessionStatus.COMPLETED:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only completed sessions can be re-opened")
+    session.status = SessionStatus.REVIEW_PENDING
+    session.completed_at = None
+    await write_audit_log(
+        db,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        action=AuditAction.SESSION_REOPENED,
+        entity_type="ReconciliationSession",
+        entity_id=session.id,
+        session_id=session.id,
+        ip_address=client_ip(request),
+    )
+    await db.commit()
+    await db.refresh(session)
+    return SessionResponse.model_validate(session)

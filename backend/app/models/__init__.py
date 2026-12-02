@@ -9,6 +9,9 @@ from app.models.reconciliation import (
     GSTR2BRecord,
     MatchResult,
     MatchStatus,
+    REVIEW_STATUSES,
+    CATEGORY_STATUSES,
+    category_for_status,
 )
 from app.models.audit import AuditLog, AuditAction
 
@@ -22,6 +25,9 @@ __all__ = [
     "GSTR2BRecord",
     "MatchResult",
     "MatchStatus",
+    "REVIEW_STATUSES",
+    "CATEGORY_STATUSES",
+    "category_for_status",
     "AuditLog",
     "AuditAction",
 ]

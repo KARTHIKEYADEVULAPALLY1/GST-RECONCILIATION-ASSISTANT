@@ -9,15 +9,25 @@ import {
   Sparkles,
   HelpCircle,
   X,
+  Lock,
+  Info,
 } from 'lucide-react';
 import FileDropzone from '../components/upload/FileDropzone';
 import ValidationPreview from '../components/upload/ValidationPreview';
 import { SessionStatusBadge } from '../components/ui/Badge';
-import { useSession, useRunMatching } from '../hooks/useReconciliation';
+import { useSession, useRunMatching, useValidationPreview } from '../hooks/useReconciliation';
+import { usePermissions } from '../hooks/usePermissions';
 import { sessionsApi } from '../api/client';
 import { useToast } from '../components/ui/Toast';
 import { formatMonthName, formatNumber } from '../utils/format';
-import type { ParseError } from '../types';
+import type { UploadResponse } from '../types';
+
+function describeUpload(res: UploadResponse, label: string): string {
+  const parts = [`${formatNumber(res.imported_count)} of ${formatNumber(res.total_rows)} ${label} rows imported`];
+  if (res.rejected_row_count > 0) parts.push(`${formatNumber(res.rejected_row_count)} rejected (see details below)`);
+  if (res.sheets_used.length > 1) parts.push(`sheets: ${res.sheets_used.join(', ')}`);
+  return parts.join(' · ');
+}
 
 export default function UploadPage() {
   const { sessionId = '' } = useParams<{ sessionId: string }>();
@@ -25,66 +35,59 @@ export default function UploadPage() {
   const { error, success } = useToast();
 
   const { data: session, isLoading: isLoadingSession, refetch: refetchSession } = useSession(sessionId);
+  const { data: preview, refetch: refetchPreview } = useValidationPreview(sessionId);
   const runMatchingMutation = useRunMatching(sessionId);
+  const { canModifySession, isLocked, canEdit } = usePermissions(session);
 
-  // Purchase Register upload state
   const [prFile, setPrFile] = useState<File | null>(null);
   const [isUploadingPR, setIsUploadingPR] = useState(false);
-  const [prRecordCount, setPrRecordCount] = useState<number | null>(null);
-  const [prErrors, setPrErrors] = useState<ParseError[]>([]);
+  const [prNotices, setPrNotices] = useState<string[]>([]);
 
-  // GSTR-2B upload state
   const [gstr2bFile, setGstr2bFile] = useState<File | null>(null);
   const [isUploadingGSTR2B, setIsUploadingGSTR2B] = useState(false);
-  const [gstr2bRecordCount, setGstr2bRecordCount] = useState<number | null>(null);
-  const [gstr2bErrors, setGstr2bErrors] = useState<ParseError[]>([]);
+  const [gstr2bNotices, setGstr2bNotices] = useState<string[]>([]);
 
-  // Confirmation modal state
   const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [tolerance, setTolerance] = useState('0.00');
+  const toleranceValid = /^\d{1,3}(\.\d{1,2})?$/.test(tolerance) && Number(tolerance) <= 100;
+  const hasExistingResults = session?.status === 'review_pending';
 
-  // Handle PR Upload
-  const handleUploadPR = async (file: File) => {
-    setPrFile(file);
-    setIsUploadingPR(true);
+  const handleUpload = async (kind: 'pr' | 'gstr2b', file: File) => {
+    const isPr = kind === 'pr';
+    (isPr ? setPrFile : setGstr2bFile)(file);
+    (isPr ? setIsUploadingPR : setIsUploadingGSTR2B)(true);
     try {
-      const res = await sessionsApi.uploadPR(sessionId, file);
-      setPrRecordCount(res.record_count);
-      setPrErrors(res.errors || []);
-      success(`Successfully processed ${res.record_count} Purchase Register records`, 'PR Uploaded');
+      const res = isPr
+        ? await sessionsApi.uploadPR(sessionId, file)
+        : await sessionsApi.uploadGSTR2B(sessionId, file);
+      (isPr ? setPrNotices : setGstr2bNotices)(res.notices || []);
+      const message = describeUpload(res, isPr ? 'Purchase Register' : 'GSTR-2B');
+      if (res.rejected_row_count > 0) {
+        error(message, isPr ? 'PR imported with rejections' : 'GSTR-2B imported with rejections');
+      } else {
+        success(message, isPr ? 'PR Uploaded' : 'GSTR-2B Uploaded');
+      }
       refetchSession();
+      refetchPreview();
     } catch (err: any) {
-      error(err.message || 'Failed to upload Purchase Register file', 'PR Upload Error');
+      error(err.message || 'Failed to upload file', isPr ? 'PR Upload Error' : 'GSTR-2B Upload Error');
     } finally {
-      setIsUploadingPR(false);
+      (isPr ? setIsUploadingPR : setIsUploadingGSTR2B)(false);
     }
   };
+  const handleUploadPR = (file: File) => handleUpload('pr', file);
+  const handleUploadGSTR2B = (file: File) => handleUpload('gstr2b', file);
 
-  // Handle GSTR-2B Upload
-  const handleUploadGSTR2B = async (file: File) => {
-    setGstr2bFile(file);
-    setIsUploadingGSTR2B(true);
-    try {
-      const res = await sessionsApi.uploadGSTR2B(sessionId, file);
-      setGstr2bRecordCount(res.record_count);
-      setGstr2bErrors(res.errors || []);
-      success(`Successfully processed ${res.record_count} GSTR-2B records`, 'GSTR-2B Uploaded');
-      refetchSession();
-    } catch (err: any) {
-      error(err.message || 'Failed to upload GSTR-2B file', 'GSTR-2B Upload Error');
-    } finally {
-      setIsUploadingGSTR2B(false);
-    }
-  };
-
-  // Check if ready for matching
-  const hasPR = (session?.pr_record_count && session.pr_record_count > 0) || (prRecordCount !== null && prRecordCount > 0);
-  const hasGSTR2B = (session?.gstr2b_record_count && session.gstr2b_record_count > 0) || (gstr2bRecordCount !== null && gstr2bRecordCount > 0);
-  const isReadyToMatch = hasPR && hasGSTR2B;
+  const prRecordCount = session?.pr_record_count ?? null;
+  const gstr2bRecordCount = session?.gstr2b_record_count ?? null;
+  const hasPR = Boolean(prRecordCount && prRecordCount > 0);
+  const hasGSTR2B = Boolean(gstr2bRecordCount && gstr2bRecordCount > 0);
+  const isReadyToMatch = hasPR && hasGSTR2B && canModifySession;
 
   const handleRunMatching = async () => {
     setShowConfirmModal(false);
     try {
-      await runMatchingMutation.mutateAsync();
+      await runMatchingMutation.mutateAsync(Number(tolerance).toFixed(2));
       navigate(`/sessions/${sessionId}/review`);
     } catch {
       // Error handled by mutation
@@ -131,6 +134,15 @@ export default function UploadPage() {
         </div>
       </div>
 
+      {(isLocked || !canEdit) && (
+        <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 flex items-center gap-2">
+          <Lock className="w-4 h-4 text-slate-500" />
+          {isLocked
+            ? 'This session has been signed off and is locked. An Administrator can re-open it from the Review page.'
+            : 'Your role is read-only (Viewer). Uploads and matching are disabled.'}
+        </div>
+      )}
+
       {/* Two-Panel Upload Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Left Panel: Purchase Register (PR) */}
@@ -154,8 +166,8 @@ export default function UploadPage() {
 
           <FileDropzone
             label="Upload Purchase Register"
-            sublabel="Upload Excel (.xlsx, .xls) or CSV containing invoice numbers, GSTIN, and tax amounts"
-            disabled={isUploadingPR}
+            sublabel="Excel (.xlsx) or CSV with supplier GSTIN, invoice number, taxable value and IGST / CGST / SGST / Cess"
+            disabled={isUploadingPR || !canModifySession}
             onFileAccepted={handleUploadPR}
           />
 
@@ -167,11 +179,13 @@ export default function UploadPage() {
           )}
 
           {/* Validation Feedback */}
-          {((prRecordCount !== null && prRecordCount > 0) || (session?.pr_record_count && session.pr_record_count > 0)) && (
+          {session?.pr_filename && (
             <ValidationPreview
               title="Purchase Register Validation"
-              recordCount={prRecordCount ?? session?.pr_record_count ?? 0}
-              errors={prErrors}
+              recordCount={prRecordCount ?? 0}
+              errors={preview?.pr_errors}
+              warnings={preview?.pr_warnings}
+              notices={prNotices}
             />
           )}
         </div>
@@ -197,8 +211,8 @@ export default function UploadPage() {
 
           <FileDropzone
             label="Upload GSTR-2B Statement"
-            sublabel="Upload Excel (.xlsx, .xls) or CSV downloaded from the official GST Portal"
-            disabled={isUploadingGSTR2B}
+            sublabel="The GSTR-2B Excel downloaded from the GST Portal (B2B and B2B-CDNR sheets are read) or a flat .xlsx/.csv"
+            disabled={isUploadingGSTR2B || !canModifySession}
             onFileAccepted={handleUploadGSTR2B}
           />
 
@@ -210,11 +224,13 @@ export default function UploadPage() {
           )}
 
           {/* Validation Feedback */}
-          {((gstr2bRecordCount !== null && gstr2bRecordCount > 0) || (session?.gstr2b_record_count && session.gstr2b_record_count > 0)) && (
+          {session?.gstr2b_filename && (
             <ValidationPreview
               title="GSTR-2B Statement Validation"
-              recordCount={gstr2bRecordCount ?? session?.gstr2b_record_count ?? 0}
-              errors={gstr2bErrors}
+              recordCount={gstr2bRecordCount ?? 0}
+              errors={preview?.gstr2b_errors}
+              warnings={preview?.gstr2b_warnings}
+              notices={gstr2bNotices}
             />
           )}
         </div>
@@ -225,10 +241,11 @@ export default function UploadPage() {
         <div className="space-y-1 text-center sm:text-left">
           <h4 className="text-sm font-bold text-gray-900 flex items-center gap-2 justify-center sm:justify-start">
             <Sparkles className="w-4 h-4 text-blue-600" />
-            <span>Automated 3-Way Reconciliation Engine</span>
+            <span>Level-1 Matching Engine</span>
           </h4>
           <p className="text-xs text-gray-500">
-            Performs exact GSTIN + Invoice No. matching, fuzzy matching with roundoff tolerance, and identifies missing ITC.
+            Matches on supplier GSTIN + document type + normalised document number, compares taxable value,
+            tax heads and cess (optional rupee tolerance), and lists records found in only one source.
           </p>
         </div>
 
@@ -301,9 +318,30 @@ export default function UploadPage() {
                   </span>
                 </li>
               </ul>
-              <p className="text-xs text-gray-500 leading-relaxed">
-                This will calculate invoice-level variances, tolerance thresholds, and classify all records into status buckets.
-              </p>
+              <div className="space-y-1">
+                <label htmlFor="tolerance" className="text-xs font-semibold text-gray-700 block">
+                  Rupee tolerance per amount (₹)
+                </label>
+                <input
+                  id="tolerance"
+                  type="text"
+                  inputMode="decimal"
+                  value={tolerance}
+                  onChange={(e) => setTolerance(e.target.value.trim())}
+                  className={`w-32 px-3 py-1.5 text-sm border rounded-lg font-mono focus:outline-none focus:ring-2 ${
+                    toleranceValid ? 'border-gray-300 focus:ring-blue-500' : 'border-red-400 focus:ring-red-400'
+                  }`}
+                />
+                <p className="text-[11px] text-gray-500">
+                  Differences up to this amount (e.g. 1.00 for round-off) are reported as “matched with tolerance”. Max ₹100.
+                </p>
+              </div>
+              {hasExistingResults && (
+                <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2 flex gap-2">
+                  <Info className="w-4 h-4 shrink-0" />
+                  Re-running replaces the current results, including any review decisions and manual links.
+                </p>
+              )}
             </div>
 
             <div className="px-6 py-4 bg-gray-50 border-t border-gray-200 flex items-center justify-end gap-3">
@@ -317,7 +355,8 @@ export default function UploadPage() {
               <button
                 type="button"
                 onClick={handleRunMatching}
-                className="px-4 py-2 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 transition-colors shadow-xs"
+                disabled={!toleranceValid}
+                className="px-4 py-2 disabled:opacity-50 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 transition-colors shadow-xs"
               >
                 Confirm & Run
               </button>

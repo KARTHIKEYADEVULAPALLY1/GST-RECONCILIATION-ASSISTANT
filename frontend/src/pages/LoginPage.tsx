@@ -1,14 +1,20 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ShieldCheck, Lock, Mail, AlertCircle, ArrowRight, CheckCircle2 } from 'lucide-react';
 import { authApi, extractErrorMessage } from '../api/client';
 import { useAuthStore } from '../store/authStore';
 
+// Demo credentials are only advertised in development builds (or when explicitly enabled).
+const SHOW_DEMO_ACCOUNTS = import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_ACCOUNTS === 'true';
+
 export default function LoginPage() {
-  const [email, setEmail] = useState('admin@demo.com');
-  const [password, setPassword] = useState('admin123');
+  const [searchParams] = useSearchParams();
+  const [email, setEmail] = useState(SHOW_DEMO_ACCOUNTS ? 'admin@demo.com' : '');
+  const [password, setPassword] = useState(SHOW_DEMO_ACCOUNTS ? 'admin123' : '');
   const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(
+    searchParams.get('expired') ? 'Your session has expired. Please sign in again.' : null
+  );
 
   const login = useAuthStore((s) => s.login);
   const navigate = useNavigate();
@@ -23,15 +29,7 @@ export default function LoginPage() {
       login(response.access_token, response.user);
       navigate('/dashboard');
     } catch (err: unknown) {
-      // Catch full Axios/fetch error response object and extract server message and status code
       const extracted = extractErrorMessage(err);
-      console.error('[Login Failure]', {
-        error: err,
-        statusCode: extracted.statusCode,
-        message: extracted.message,
-        details: extracted.details,
-      });
-
       setErrorMessage(extracted.message);
     } finally {
       setIsLoading(false);
@@ -129,7 +127,8 @@ export default function LoginPage() {
             </div>
           </form>
 
-          {/* Quick Demo Credentials Info */}
+          {/* Quick Demo Credentials Info (development only) */}
+          {SHOW_DEMO_ACCOUNTS && (
           <div className="mt-6 pt-5 border-t border-gray-100 bg-gray-50 -mx-6 -mb-8 p-6 rounded-b-2xl">
             <div className="flex items-start gap-2 text-xs text-gray-600">
               <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0 mt-0.5" />
@@ -139,10 +138,13 @@ export default function LoginPage() {
                   Admin: <code className="text-blue-600 font-mono font-semibold">admin@demo.com</code> / <code className="text-blue-600 font-mono font-semibold">admin123</code>
                   <br />
                   Reviewer: <code className="text-blue-600 font-mono font-semibold">reviewer@demo.com</code> / <code className="text-blue-600 font-mono font-semibold">reviewer123</code>
+                  <br />
+                  Viewer: <code className="text-blue-600 font-mono font-semibold">viewer@demo.com</code> / <code className="text-blue-600 font-mono font-semibold">viewer123</code>
                 </p>
               </div>
             </div>
           </div>
+          )}
         </div>
       </div>
     </div>

@@ -96,9 +96,31 @@ def parse_date(raw: Any) -> Optional[date]:
     return None
 
 
+# Currency markers and grouping characters stripped from textual amounts, e.g. "₹ 1,23,456.50".
+_CURRENCY_TOKENS = re.compile(r'(?i)(\u20b9|rs\.?|inr)')
+_NIL_AMOUNT_TOKENS = frozenset({'-', '--', 'nil', 'na', 'n/a'})
+
+
+def _clean_amount_text(raw_str: str) -> str:
+    """Normalise textual amounts: strip currency symbols, thousands separators and
+    convert accounting negatives ``(1,234.00)`` / trailing minus ``1234.00-`` to ``-1234.00``."""
+    text = _CURRENCY_TOKENS.sub('', raw_str)
+    text = text.replace(',', '').replace('\u00a0', '').replace(' ', '').strip()
+    negative = False
+    if text.startswith('(') and text.endswith(')'):
+        negative, text = True, text[1:-1]
+    elif text.endswith('-') and len(text) > 1:
+        negative, text = True, text[:-1]
+    if negative and not text.startswith('-'):
+        text = '-' + text
+    return text
+
+
 def to_decimal(raw: Any, field_name: str = "value") -> Decimal:
     """Convert any numeric input to Decimal with 2dp precision. NEVER uses float arithmetic.
 
+    Accepts ints, Decimals, floats (via their shortest string repr) and text such as
+    ``"1,234.50"``, ``"\u20b9 500"``, ``"Rs. 1,00,000"`` or ``"(250.00)"``.
     Uses ROUND_HALF_UP rounding to two decimal places.
 
     Raises:
@@ -107,24 +129,38 @@ def to_decimal(raw: Any, field_name: str = "value") -> Decimal:
     if raw is None:
         raise ValueError(f"{field_name}: value is None")
 
+    if isinstance(raw, bool):
+        raise ValueError(f"{field_name}: boolean is not a valid amount")
     if isinstance(raw, float):
         if math.isnan(raw):
             raise ValueError(f"{field_name}: NaN value not allowed")
         if math.isinf(raw):
             raise ValueError(f"{field_name}: Infinity not allowed")
         # Convert via string representation to avoid float precision artifacts
-        raw_str = str(raw)
+        raw_str = repr(raw)
     elif isinstance(raw, Decimal):
         raw_str = str(raw)
-    elif isinstance(raw, (int, str)):
+    elif isinstance(raw, int):
+        raw_str = str(raw)
+    else:
         raw_str = str(raw).strip()
         if not raw_str:
             raise ValueError(f"{field_name}: empty string cannot be converted to Decimal")
-    else:
-        raw_str = str(raw)
+        raw_str = _clean_amount_text(raw_str)
 
     try:
         d = Decimal(raw_str)
-        return d.quantize(QUANTIZE_2DP, rounding=ROUND_HALF_UP)
     except InvalidOperation as e:
-        raise ValueError(f"{field_name}: cannot convert '{raw}' to Decimal — {e}")
+        raise ValueError(f"{field_name}: cannot convert '{raw}' to Decimal") from e
+    if not d.is_finite():
+        raise ValueError(f"{field_name}: non-finite value '{raw}' not allowed")
+    return d.quantize(QUANTIZE_2DP, rounding=ROUND_HALF_UP)
+
+
+def to_optional_decimal(raw: Any, field_name: str = "value") -> Decimal:
+    """Like :func:`to_decimal` but treats blank / nil markers ("", "-", "NA") as 0.00."""
+    if raw is None:
+        return Decimal("0.00")
+    if isinstance(raw, str) and raw.strip().lower() in _NIL_AMOUNT_TOKENS | {''}:
+        return Decimal("0.00")
+    return to_decimal(raw, field_name)

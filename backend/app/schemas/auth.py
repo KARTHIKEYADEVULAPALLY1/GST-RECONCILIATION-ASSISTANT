@@ -2,6 +2,8 @@
 
 from datetime import datetime
 from uuid import UUID
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
@@ -21,7 +23,7 @@ class LoginRequest(BaseModel):
     """Payload for user authentication."""
 
     email: EmailStr
-    password: str
+    password: str = Field(min_length=1, max_length=256)
 
 
 class TokenResponse(BaseModel):
@@ -36,17 +38,25 @@ class TokenResponse(BaseModel):
 class ChangePasswordRequest(BaseModel):
     """Payload to update current user password."""
 
-    current_password: str
-    new_password: str = Field(min_length=8)
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class UserCreate(BaseModel):
     """Payload to create a new user inside a tenant."""
 
     email: EmailStr
-    password: str = Field(min_length=8)
+    password: str = Field(min_length=8, max_length=128)
     full_name: str = Field(min_length=2, max_length=255)
-    role: str = Field(default="reviewer", pattern="^(admin|reviewer|viewer)$")
+    role: Literal["admin", "reviewer", "viewer"] = "reviewer"
+
+
+class UserUpdate(BaseModel):
+    """Admin payload to change a user's role, status or name."""
+
+    full_name: str | None = Field(default=None, min_length=2, max_length=255)
+    role: Literal["admin", "reviewer", "viewer"] | None = None
+    is_active: bool | None = None
 
 
 class UserResponse(BaseModel):

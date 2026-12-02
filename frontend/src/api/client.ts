@@ -7,7 +7,9 @@ import type {
   PaginatedMatchResults,
   PaginatedSessions,
   AuditLog,
-  ParseError,
+  ReportSection,
+  UploadResponse,
+  ValidationPreviewResponse,
 } from '../types';
 
 const BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -123,7 +125,24 @@ export function extractErrorMessage(err: unknown): {
   return { message: String(err), details: err };
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+function buildUrl(path: string): string {
+  const apiPath = path.startsWith('/api') ? path : `/api${path.startsWith('/') ? path : `/${path}`}`;
+  return BASE_URL ? `${BASE_URL.replace(/\/+$/, '')}${apiPath}` : apiPath;
+}
+
+/** Expired or revoked token: clear the session and send the user to the login page. */
+function handleUnauthorized(path: string) {
+  if (path.includes('/auth/token') || path.includes('/auth/login')) return;
+  const { isAuthenticated, logout } = useAuthStore.getState();
+  if (isAuthenticated) {
+    logout();
+    if (window.location.pathname !== '/login') {
+      window.location.assign('/login?expired=1');
+    }
+  }
+}
+
+async function rawRequest(path: string, options: RequestInit = {}): Promise<Response> {
   const token = useAuthStore.getState().accessToken;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -136,9 +155,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (options.body instanceof FormData) {
     delete headers['Content-Type'];
   }
-  // Ensure path starts with /api and normalize with BASE_URL
-  const apiPath = path.startsWith('/api') ? path : `/api${path.startsWith('/') ? path : `/${path}`}`;
-  const url = BASE_URL ? `${BASE_URL.replace(/\/+$/, '')}${apiPath}` : apiPath;
+  const url = buildUrl(path);
 
   let res: Response;
   try {
@@ -146,112 +163,107 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   } catch (networkErr: any) {
     const networkMsg =
       networkErr?.message === 'Failed to fetch'
-        ? `Unable to connect to the backend server at ${url}. Please verify that the API service is running on port 8000.`
+        ? 'Unable to reach the backend server. Please verify that the API service is running.'
         : networkErr?.message || 'Network error occurred. Please check your connection.';
-    console.error(`[API Network Error] ${url}:`, networkErr);
     throw new ApiError(0, networkMsg, networkErr);
   }
-
-  if (!res.ok) {
-    let errorBody: any = null;
-    let rawText = '';
-    try {
-      rawText = await res.text();
-      if (rawText && rawText.trim()) {
-        try {
-          errorBody = JSON.parse(rawText);
-        } catch {
-          // Response body is plain text or HTML
-        }
-      }
-    } catch {
-      // Stream read failed
-    }
-
-    let errorMessage = '';
-
-    if (errorBody) {
-      if (typeof errorBody.detail === 'string') {
-        errorMessage = errorBody.detail;
-      } else if (Array.isArray(errorBody.detail)) {
-        errorMessage = errorBody.detail
-          .map((e: any) => e?.msg || (typeof e === 'string' ? e : JSON.stringify(e)))
-          .join(', ');
-      } else if (typeof errorBody.error_description === 'string') {
-        errorMessage = errorBody.error_description;
-      } else if (typeof errorBody.error === 'string') {
-        errorMessage = errorBody.error;
-      } else if (typeof errorBody.message === 'string') {
-        errorMessage = errorBody.message;
-      } else if (Array.isArray(errorBody.errors)) {
-        errorMessage = errorBody.errors
-          .map((e: any) => e?.msg || e?.message || (typeof e === 'string' ? e : JSON.stringify(e)))
-          .join(', ');
-      }
-    }
-
-    if (!errorMessage) {
-      if (rawText && rawText.trim() && !rawText.startsWith('<!DOCTYPE') && !rawText.startsWith('<html')) {
-        errorMessage = rawText.trim();
-      } else if (res.status === 401) {
-        errorMessage = 'Incorrect email or password. Please verify your credentials.';
-      } else if (res.status === 403) {
-        errorMessage = 'Access denied. Your account is inactive or lacks permissions.';
-      } else if (res.status === 404) {
-        errorMessage = `API endpoint not found: ${url}`;
-      } else if (res.status === 502 || res.status === 504) {
-        errorMessage = 'Backend service is temporarily unavailable (Bad Gateway / Timeout).';
-      } else {
-        errorMessage = `HTTP error ${res.status}: ${res.statusText || 'Request failed'}`;
-      }
-    }
-
-    const responseObj = {
-      status: res.status,
-      statusText: res.statusText,
-      data: errorBody || rawText,
-    };
-
-    console.error(`[API Error ${res.status}] ${url}:`, {
-      status: res.status,
-      statusText: res.statusText,
-      message: errorMessage,
-      response: responseObj,
-    });
-
-    throw new ApiError(res.status, errorMessage, errorBody || rawText, responseObj);
+  if (res.status === 401) {
+    handleUnauthorized(path);
   }
+  if (!res.ok) {
+    throw await toApiError(res, url);
+  }
+  return res;
+}
 
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const res = await rawRequest(path, options);
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
+}
+
+async function toApiError(res: Response, url: string): Promise<ApiError> {
+  let errorBody: any = null;
+  let rawText = '';
+  try {
+    rawText = await res.text();
+    if (rawText && rawText.trim()) {
+      try {
+        errorBody = JSON.parse(rawText);
+      } catch {
+        // Response body is plain text or HTML
+      }
+    }
+  } catch {
+    // Stream read failed
+  }
+
+  let errorMessage = '';
+
+  if (errorBody) {
+    if (Array.isArray(errorBody.errors) && errorBody.detail === 'Validation error') {
+      errorMessage = errorBody.errors
+        .map((e: any) => [Array.isArray(e?.loc) ? e.loc.slice(1).join('.') : '', e?.msg].filter(Boolean).join(': '))
+        .join('; ');
+    } else if (typeof errorBody.detail === 'string') {
+      errorMessage = errorBody.detail;
+    } else if (Array.isArray(errorBody.detail)) {
+      errorMessage = errorBody.detail
+        .map((e: any) => e?.msg || (typeof e === 'string' ? e : JSON.stringify(e)))
+        .join(', ');
+    } else if (typeof errorBody.error_description === 'string') {
+      errorMessage = errorBody.error_description;
+    } else if (typeof errorBody.error === 'string') {
+      errorMessage = errorBody.error;
+    } else if (typeof errorBody.message === 'string') {
+      errorMessage = errorBody.message;
+    } else if (Array.isArray(errorBody.errors)) {
+      errorMessage = errorBody.errors
+        .map((e: any) => e?.msg || e?.message || (typeof e === 'string' ? e : JSON.stringify(e)))
+        .join(', ');
+    }
+  }
+
+  if (!errorMessage) {
+    if (rawText && rawText.trim() && !rawText.startsWith('<!DOCTYPE') && !rawText.startsWith('<html')) {
+      errorMessage = rawText.trim();
+    } else if (res.status === 401) {
+      errorMessage = 'Incorrect email or password. Please verify your credentials.';
+    } else if (res.status === 403) {
+      errorMessage = 'Access denied. Your account is inactive or lacks permissions.';
+    } else if (res.status === 404) {
+      errorMessage = `API endpoint not found: ${url}`;
+    } else if (res.status === 502 || res.status === 504) {
+      errorMessage = 'Backend service is temporarily unavailable (Bad Gateway / Timeout).';
+    } else {
+      errorMessage = `HTTP error ${res.status}: ${res.statusText || 'Request failed'}`;
+    }
+  }
+
+  const responseObj = {
+    status: res.status,
+    statusText: res.statusText,
+    data: errorBody || rawText,
+  };
+
+  if (import.meta.env.DEV) {
+    console.error(`[API Error ${res.status}] ${url}:`, { message: errorMessage, response: responseObj });
+  }
+
+  return new ApiError(res.status, errorMessage, errorBody || rawText, responseObj);
 }
 
 // Auth API
 export const authApi = {
   login: (email: string, password: string) => {
     const form = new URLSearchParams();
-    form.append('grant_type', 'password');
     form.append('username', email.trim());
     form.append('password', password);
-    form.append('email', email.trim());
-    return request<{ access_token: string; token_type: string; user: User }>(
-      '/api/auth/token',
-      {
-        method: 'POST',
-        body: form.toString(),
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      }
-    );
-  },
-  loginJson: (email: string, password: string) => {
-    return request<{ access_token: string; token_type: string; user: User }>(
-      '/api/auth/token',
-      {
-        method: 'POST',
-        body: JSON.stringify({ email: email.trim(), username: email.trim(), password }),
-        headers: { 'Content-Type': 'application/json' },
-      }
-    );
+    return request<{ access_token: string; token_type: string; user: User }>('/api/auth/token', {
+      method: 'POST',
+      body: form.toString(),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+    });
   },
   me: () => request<User>('/api/auth/me'),
 };
@@ -259,51 +271,42 @@ export const authApi = {
 // Sessions API
 export const sessionsApi = {
   list: (page = 1, pageSize = 20) =>
-    request<PaginatedSessions | ReconciliationSession[]>(
-      `/api/reconciliations/sessions?page=${page}&page_size=${pageSize}`
-    ),
+    request<PaginatedSessions>(`/api/reconciliations/sessions?page=${page}&page_size=${pageSize}`),
   create: (data: { period_month: number; period_year: number; name: string }) =>
     request<ReconciliationSession>('/api/reconciliations/sessions', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  get: (id: string) =>
-    request<ReconciliationSession>(`/api/reconciliations/sessions/${id}`),
+  get: (id: string) => request<ReconciliationSession>(`/api/reconciliations/sessions/${id}`),
+  remove: (id: string) =>
+    request<void>(`/api/reconciliations/sessions/${id}`, { method: 'DELETE' }),
   uploadPR: (sessionId: string, file: File) => {
     const fd = new FormData();
     fd.append('file', file);
-    return request<{ message: string; record_count: number; errors: ParseError[] }>(
-      `/api/reconciliations/sessions/${sessionId}/upload/pr`,
-      { method: 'POST', body: fd }
-    );
+    return request<UploadResponse>(`/api/reconciliations/sessions/${sessionId}/upload/pr`, {
+      method: 'POST',
+      body: fd,
+    });
   },
   uploadGSTR2B: (sessionId: string, file: File) => {
     const fd = new FormData();
     fd.append('file', file);
-    return request<{ message: string; record_count: number; errors: ParseError[] }>(
-      `/api/reconciliations/sessions/${sessionId}/upload/gstr2b`,
-      { method: 'POST', body: fd }
-    );
+    return request<UploadResponse>(`/api/reconciliations/sessions/${sessionId}/upload/gstr2b`, {
+      method: 'POST',
+      body: fd,
+    });
   },
-  runMatching: (sessionId: string) =>
-    request<{ message: string; total_matched: number; total_mismatches: number }>(
-      `/api/reconciliations/sessions/${sessionId}/run-matching`,
+  validationPreview: (sessionId: string) =>
+    request<ValidationPreviewResponse>(`/api/reconciliations/sessions/${sessionId}/validation-preview`),
+  runMatching: (sessionId: string, tolerance = '0.00') =>
+    request<SessionSummary>(
+      `/api/reconciliations/sessions/${sessionId}/run-matching?tolerance=${encodeURIComponent(tolerance)}`,
       { method: 'POST' }
     ),
-  results: (
-    sessionId: string,
-    page = 1,
-    pageSize = 50,
-    statusFilter?: string,
-    search?: string
-  ) => {
-    const params = new URLSearchParams({
-      page: page.toString(),
-      page_size: pageSize.toString(),
-    });
+  results: (sessionId: string, page = 1, pageSize = 50, statusFilter?: string, search?: string) => {
+    const params = new URLSearchParams({ page: page.toString(), page_size: pageSize.toString() });
     if (statusFilter && statusFilter !== 'all') {
       params.append('status', statusFilter);
-      params.append('match_status', statusFilter);
     }
     if (search && search.trim()) {
       params.append('search', search.trim());
@@ -314,6 +317,13 @@ export const sessionsApi = {
   },
   summary: (sessionId: string) =>
     request<SessionSummary>(`/api/reconciliations/sessions/${sessionId}/summary`),
+  complete: (sessionId: string, force = false, note?: string) =>
+    request<ReconciliationSession>(`/api/reconciliations/sessions/${sessionId}/complete`, {
+      method: 'POST',
+      body: JSON.stringify({ force, note }),
+    }),
+  reopen: (sessionId: string) =>
+    request<ReconciliationSession>(`/api/reconciliations/sessions/${sessionId}/reopen`, { method: 'POST' }),
 };
 
 // Review API
@@ -321,38 +331,57 @@ export const reviewApi = {
   accept: (matchId: string, note?: string) =>
     request<MatchResult>(`/api/review/matches/${matchId}/accept`, {
       method: 'PATCH',
-      body: JSON.stringify({ reviewer_note: note }),
+      body: JSON.stringify({ reviewer_note: note || null }),
     }),
   reject: (matchId: string, note?: string) =>
     request<MatchResult>(`/api/review/matches/${matchId}/reject`, {
       method: 'PATCH',
-      body: JSON.stringify({ reviewer_note: note }),
+      body: JSON.stringify({ reviewer_note: note || null }),
     }),
+  reset: (matchId: string) =>
+    request<MatchResult>(`/api/review/matches/${matchId}/reset`, { method: 'PATCH' }),
   manualLink: (prId: string, gstr2bId: string, note?: string) =>
     request<MatchResult>(`/api/review/matches/manual-link`, {
       method: 'POST',
-      body: JSON.stringify({
-        pr_record_id: prId,
-        gstr2b_record_id: gstr2bId,
-        reviewer_note: note,
-      }),
+      body: JSON.stringify({ pr_record_id: prId, gstr2b_record_id: gstr2bId, reviewer_note: note }),
     }),
 };
 
 // Reports API
 export const reportsApi = {
-  generate: (sessionId: string, sections?: string[]) =>
-    request<{ download_url: string }>(`/api/reports/sessions/${sessionId}/generate`, {
-      method: 'POST',
-      body: JSON.stringify({ sections: sections || [] }),
-    }),
-  downloadUrl: (sessionId: string) => `/api/reports/sessions/${sessionId}/download`,
+  /**
+   * Downloads the workbook with the bearer token (a plain <a href> cannot send it) and
+   * hands it to the browser as a file. The report is generated fresh on every call.
+   */
+  download: async (sessionId: string, sections: ReportSection[]) => {
+    const params = new URLSearchParams();
+    sections.forEach((s) => params.append('sections', s));
+    const query = params.toString();
+    const res = await rawRequest(
+      `/api/reports/sessions/${sessionId}/download${query ? `?${query}` : ''}`,
+      { method: 'GET' }
+    );
+    const blob = await res.blob();
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = /filename="?([^"]+)"?/i.exec(disposition);
+    const filename = match?.[1] || 'GST_Reconciliation.xlsx';
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return filename;
+  },
 };
 
 // Audit API
 export const auditApi = {
   sessionLogs: (sessionId: string, page = 1) =>
-    request<{ items: AuditLog[]; total: number }>(
+    request<{ items: AuditLog[]; total: number; total_pages: number }>(
       `/api/audit/sessions/${sessionId}/logs?page=${page}`
     ),
 };

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useSessionsList, useCreateSession } from '../hooks/useReconciliation';
+import { usePermissions } from '../hooks/usePermissions';
 import { SessionStatusBadge } from '../components/ui/Badge';
 import { formatNumber, formatMonthName, formatDate } from '../utils/format';
 import type { ReconciliationSession } from '../types';
@@ -36,6 +37,7 @@ export default function DashboardPage() {
 
   const { data: rawSessionsData, isLoading } = useSessionsList(1, 100);
   const createSessionMutation = useCreateSession();
+  const { canEdit } = usePermissions();
 
   // 3. Handle API response fallback safely (array, paginated object with items, null, or undefined)
   useEffect(() => {
@@ -181,14 +183,16 @@ export default function DashboardPage() {
               />
             </div>
 
-            <button
-              type="button"
-              onClick={handleOpenModal}
-              className="inline-flex items-center gap-2 px-3.5 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 transition-colors shadow-xs"
-            >
-              <PlusCircle className="w-4 h-4" />
-              <span>New Session</span>
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={handleOpenModal}
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 transition-colors shadow-xs"
+              >
+                <PlusCircle className="w-4 h-4" />
+                <span>New Session</span>
+              </button>
+            )}
           </div>
         </div>
 

@@ -13,7 +13,6 @@ interface FileDropzoneProps {
 
 const DEFAULT_ACCEPT: Record<string, string[]> = {
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
-  'application/vnd.ms-excel': ['.xls'],
   'text/csv': ['.csv'],
 };
 

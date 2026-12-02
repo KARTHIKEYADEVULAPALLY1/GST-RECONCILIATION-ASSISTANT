@@ -1,0 +1,33 @@
+# Changelog
+
+## 2.0.0 — 2026-12-02
+
+### Fixed
+- Rows rejected at import (invalid GSTIN, amount, missing number) were silently dropped; uploads now return and persist every rejection with sheet/row/reason, and the UI shows them.
+- Excel download link sent no bearer token (always 401); downloads now use an authenticated request.
+- Reports were cached in process memory without limit and could be stale after reviews; they are now generated on every download.
+- Re-uploading a file after matching left orphaned match results; previous results are now cleared and the session status reset.
+- Summary counts and filters inferred categories from reason text; the engine verdict is now stored (`original_status`, back-filled by migration 0002).
+- Unstable result pagination (all rows shared one `created_at`); results are ordered deterministically, exceptions first.
+- Manual link could detach a record from an existing pair; it now only links unmatched records.
+- "Run matching" toast showed `undefined`; upload toasts showed `undefined` record counts.
+- Duplicate `audit_logs.session_id` index declared in the model (Alembic drift).
+
+### Security
+- Production startup guard (secret key, DB password, DEBUG, CORS, bcrypt cost); API docs off in production.
+- Replaced `python-jose` (known CVEs) with PyJWT and `passlib` with direct bcrypt.
+- Login throttling, constant-time unknown-email handling; unauthenticated tenant creation disabled by default.
+- Security headers (API + nginx CSP); 401 responses log the user out in the SPA; Viewer role is read-only in the UI as well as the API.
+- Seed script no longer overwrites existing passwords and never echoes operator-supplied ones.
+
+### Added
+- GST portal GSTR-2B workbook support (title rows, merged two-row headers, B2B + B2B-CDNR sheets; amendment/ISD/import sheets reported).
+- CESS on both sides; tax-head (IGST vs CGST+SGST), cess and invoice-date checks; credit/debit-note aware keys with absolute-amount comparison.
+- Indian number formats (`1,23,456.50`, `₹`, `Rs.`, `(250.00)`, `-`), semicolon/tab CSVs, cp1252 fallback.
+- Session sign-off (complete/lock) and Admin re-open; review undo; pending-review filter; duplicates tab.
+- Tax-exposure figures in summaries (PR / 2B totals, PR-only and 2B-only tax, mismatch tax difference); tolerance stored per run and capped.
+- Admin endpoint to change user role / deactivate users.
+- `docker-compose.prod.yml`, nginx config, multi-stage frontend image, readiness probe, GitHub Actions CI.
+
+### Removed
+- AI-workflow tooling kit files, duplicate `LoginView` modules, unused `services/apiClient.ts` and `app/api/` alias, Polars/fastexcel dependency (unpinned `fastexcel` broke header-less reads); `.xls` (legacy) uploads now get a clear "save as .xlsx" message.

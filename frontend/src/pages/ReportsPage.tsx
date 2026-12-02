@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
-  FileSpreadsheet,
   Download,
   AlertTriangle,
   Calendar,
@@ -12,10 +11,11 @@ import {
 import { useSession, useSessionSummary } from '../hooks/useReconciliation';
 import { reportsApi } from '../api/client';
 import { useToast } from '../components/ui/Toast';
-import { formatMonthName, formatNumber } from '../utils/format';
+import { formatCurrency, formatMonthName, formatNumber } from '../utils/format';
+import type { ReportSection as ReportSectionId } from '../types';
 
 interface ReportSection {
-  id: string;
+  id: ReportSectionId;
   label: string;
   description: string;
   sheetColor: string;
@@ -23,40 +23,40 @@ interface ReportSection {
 
 const REPORT_SECTIONS: ReportSection[] = [
   {
-    id: 'executive_summary',
-    label: 'Executive Summary & ITC Reconciliation Statement',
-    description: 'High-level ITC summary statement formatted for CA audit files and management review.',
-    sheetColor: 'bg-blue-100 text-blue-800 border-blue-200',
-  },
-  {
     id: 'matched',
-    label: 'Matched Invoices (Eligible for Immediate Credit)',
-    description: 'Invoices where GSTIN, invoice number, and tax amounts match perfectly or within round-off tolerance.',
+    label: 'Matched Documents',
+    description: 'GSTIN, document type, number and amounts agree exactly or within the chosen round-off tolerance.',
     sheetColor: 'bg-green-100 text-green-800 border-green-200',
   },
   {
     id: 'mismatches',
-    label: 'Tax & Value Discrepancies (Amount/Tax Mismatch)',
-    description: 'Invoices with differential taxable or tax amounts requiring supplier credit note or debit note.',
+    label: 'Amount / Tax Mismatches',
+    description: 'Same document in both sources but taxable value, tax head (IGST vs CGST+SGST) or cess differs.',
     sheetColor: 'bg-amber-100 text-amber-800 border-amber-200',
   },
   {
     id: 'pr_only',
-    label: 'Purchase Register Only (Supplier Default / Missing GSTR-1)',
-    description: 'Invoices in your books missing from GSTR-2B. ITC cannot be claimed under Section 16(2)(aa).',
+    label: 'In Purchase Register, not in GSTR-2B',
+    description: 'Recorded in the books but not reported by the supplier for this period — follow up with the supplier before claiming credit.',
     sheetColor: 'bg-red-100 text-red-800 border-red-200',
   },
   {
     id: 'gstr2b_only',
-    label: 'GSTR-2B Only (Unclaimed Invoices in GST Portal)',
-    description: 'Invoices appearing in GSTR-2B but missing from internal accounts. Potential unclaimed credit.',
+    label: 'In GSTR-2B, not in Purchase Register',
+    description: 'Reported by suppliers but not found in the books — check for unrecorded purchases or other-period entries.',
     sheetColor: 'bg-purple-100 text-purple-800 border-purple-200',
   },
   {
-    id: 'audit_log',
-    label: 'Reviewer Action Log & Manual Link Adjustments',
-    description: 'Complete record of manual linkages, approvals, and reviewer notes with timestamps.',
+    id: 'duplicates',
+    label: 'Duplicate Documents',
+    description: 'The same supplier GSTIN, document type and number appears more than once in one source.',
     sheetColor: 'bg-gray-100 text-gray-800 border-gray-200',
+  },
+  {
+    id: 'audit_log',
+    label: 'Reviewer Actions',
+    description: 'Every accepted, rejected or manually linked record with reviewer notes and timestamps.',
+    sheetColor: 'bg-blue-100 text-blue-800 border-blue-200',
   },
 ];
 
@@ -67,13 +67,12 @@ export default function ReportsPage() {
   const { data: session } = useSession(sessionId);
   const { data: summary } = useSessionSummary(sessionId);
 
-  const [selectedSections, setSelectedSections] = useState<string[]>(
+  const [selectedSections, setSelectedSections] = useState<ReportSectionId[]>(
     REPORT_SECTIONS.map((s) => s.id)
   );
   const [isGenerating, setIsGenerating] = useState(false);
-  const [downloadReady, setDownloadReady] = useState(false);
 
-  const toggleSection = (id: string) => {
+  const toggleSection = (id: ReportSectionId) => {
     setSelectedSections((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
@@ -83,24 +82,16 @@ export default function ReportsPage() {
   const deselectAll = () => setSelectedSections([]);
 
   const handleGenerate = async () => {
-    if (selectedSections.length === 0) {
-      error('Please select at least one report section to include', 'Selection Required');
-      return;
-    }
-
     setIsGenerating(true);
     try {
-      await reportsApi.generate(sessionId, selectedSections);
-      setDownloadReady(true);
-      toast('Excel Reconciliation Report generated successfully!', 'success', 'Report Ready');
+      const filename = await reportsApi.download(sessionId, selectedSections);
+      toast(`${filename} downloaded (reflects all review decisions so far).`, 'success', 'Report Ready');
     } catch (err: any) {
       error(err.message || 'Failed to generate report workbook', 'Generation Error');
     } finally {
       setIsGenerating(false);
     }
   };
-
-  const downloadUrl = reportsApi.downloadUrl(sessionId);
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
@@ -109,9 +100,9 @@ export default function ReportsPage() {
         <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
         <div className="text-xs text-amber-900 leading-relaxed">
           <span className="font-bold uppercase tracking-wider block text-[11px] text-amber-800 mb-0.5">
-            Statutory Legal Notice & CA Disclaimer
+            Professional Judgement Required
           </span>
-          This tool assists in data reconciliation only. The determination of Input Tax Credit (ITC) eligibility requires professional Chartered Accountant judgment under Section 16/17 of the CGST Act, 2017.
+          This report supports reconciliation work only. It is not a determination of Input Tax Credit eligibility, which depends on conditions beyond data matching.
         </div>
       </div>
 
@@ -133,7 +124,7 @@ export default function ReportsPage() {
             Export Reconciliation Report (.xlsx)
           </h2>
           <p className="text-xs text-gray-500 mt-0.5">
-            Generate multi-tab Excel workbooks formatted for statutory GST audit compliance
+            Multi-tab Excel workbook for working papers and client follow-up
           </p>
         </div>
 
@@ -149,9 +140,10 @@ export default function ReportsPage() {
       <div className="p-4 bg-blue-50/70 border border-blue-200 rounded-xl text-xs text-blue-900 flex items-start gap-3">
         <Sparkles className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
         <div>
-          <p className="font-semibold text-blue-950">Audit-Ready Color Coding Included</p>
+          <p className="font-semibold text-blue-950">What the workbook contains</p>
           <p className="mt-0.5 text-blue-800 leading-relaxed">
-            Report includes color-coded detail sheets: Matched (green), Mismatches (amber), PR Only / GSTR-2B Only (red). Formatted with autofit columns, freeze panes, and formula aggregates.
+            A Summary sheet (counts, tax totals, tolerance, preparer) and an All Records sheet are always included, plus the
+            tabs selected below. Rows are colour-coded by category, with IGST / CGST / SGST / Cess per source, filters and frozen headers.
           </p>
         </div>
       </div>
@@ -162,7 +154,7 @@ export default function ReportsPage() {
           <div>
             <h3 className="text-base font-bold text-gray-900">Configure Workbook Sheets</h3>
             <p className="text-xs text-gray-500 mt-0.5">
-              Select which schedules and reconciliations to include in the exported report
+              Choose the additional tabs to include (Summary and All Records are always included)
             </p>
           </div>
 
@@ -224,73 +216,70 @@ export default function ReportsPage() {
           <div className="flex items-center gap-2 text-xs text-gray-500">
             <Layers className="w-4 h-4 text-gray-400" />
             <span>
-              <strong>{selectedSections.length}</strong> of {REPORT_SECTIONS.length} sheets selected
+              <strong>{selectedSections.length + 2}</strong> sheets (Summary + All Records + {selectedSections.length} selected)
             </span>
           </div>
 
           <div className="flex items-center gap-3 w-full sm:w-auto">
             <button
               type="button"
-              disabled={isGenerating || selectedSections.length === 0}
+              disabled={isGenerating}
               onClick={handleGenerate}
               className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 disabled:opacity-50 transition-colors shadow-xs"
             >
               {isGenerating ? (
                 <>
                   <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>Generating Excel Sheets...</span>
+                  <span>Preparing workbook...</span>
                 </>
               ) : (
                 <>
-                  <FileSpreadsheet className="w-4 h-4" />
-                  <span>Generate Excel Report</span>
+                  <Download className="w-4 h-4" />
+                  <span>Generate &amp; Download .xlsx</span>
                 </>
               )}
             </button>
 
-            {downloadReady && (
-              <a
-                href={downloadUrl}
-                download
-                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-green-600 text-white rounded-lg text-xs font-semibold hover:bg-green-700 transition-colors shadow-xs"
-              >
-                <Download className="w-4 h-4" />
-                <span>Download .xlsx</span>
-              </a>
-            )}
+
           </div>
         </div>
       </div>
 
-      {/* ITC Summary & Statutory Statement preview */}
+      {/* Exposure summary */}
       <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-xs space-y-4">
         <h4 className="text-sm font-bold text-gray-900 flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-blue-600" />
-          <span>Statutory ITC Implication Summary (Section 16/Rule 36)</span>
+          <span>Reconciliation Snapshot</span>
         </h4>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
           <div className="p-3 bg-gray-50 rounded-lg border border-gray-200">
-            <span className="text-gray-500 block">Eligible Matched Invoices</span>
+            <span className="text-gray-500 block">Matched documents</span>
             <span className="text-base font-bold text-green-700 mt-1 block">
               {formatNumber(summary?.matched)} records
             </span>
-            <span className="text-[11px] text-gray-400 mt-0.5 block">100% credit claimable in GSTR-3B</span>
+            <span className="text-[11px] text-gray-400 mt-0.5 block">
+              Tax as per PR {formatCurrency(summary?.pr_total_tax)} · GSTR-2B {formatCurrency(summary?.gstr2b_total_tax)}
+            </span>
           </div>
 
           <div className="p-3 bg-gray-50 rounded-lg border border-gray-200">
-            <span className="text-gray-500 block">At-Risk Credit (PR Only)</span>
+            <span className="text-gray-500 block">In PR, not in GSTR-2B</span>
             <span className="text-base font-bold text-red-700 mt-1 block">
               {formatNumber(summary?.pr_only)} records
             </span>
-            <span className="text-[11px] text-gray-400 mt-0.5 block">Disallowed under Sec 16(2)(aa)</span>
+            <span className="text-[11px] text-gray-400 mt-0.5 block">
+              Tax involved {formatCurrency(summary?.pr_only_tax)} — follow up with suppliers
+            </span>
           </div>
 
           <div className="p-3 bg-gray-50 rounded-lg border border-gray-200">
-            <span className="text-gray-500 block">Unaccounted Invoices (2B Only)</span>
+            <span className="text-gray-500 block">In GSTR-2B, not in PR</span>
             <span className="text-base font-bold text-amber-700 mt-1 block">
               {formatNumber(summary?.gstr2b_only)} records
             </span>
-            <span className="text-[11px] text-gray-400 mt-0.5 block">Verify if invoices were received</span>
+            <span className="text-[11px] text-gray-400 mt-0.5 block">
+              Tax involved {formatCurrency(summary?.gstr2b_only_tax)} — verify whether recorded in books
+            </span>
           </div>
         </div>
       </div>

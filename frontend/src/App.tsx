@@ -1,13 +1,22 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuthStore } from './store/authStore';
 import Layout from './components/layout/Layout';
 import LoginPage from './pages/LoginPage';
-import DashboardPage from './pages/DashboardPage';
-import UploadPage from './pages/UploadPage';
-import ReviewPage from './pages/ReviewPage';
-import ReportsPage from './pages/ReportsPage';
-import AuditLogPage from './pages/AuditLogPage';
+// Route-level code splitting: the login screen does not download the workspace pages.
+const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const UploadPage = lazy(() => import('./pages/UploadPage'));
+const ReviewPage = lazy(() => import('./pages/ReviewPage'));
+const ReportsPage = lazy(() => import('./pages/ReportsPage'));
+const AuditLogPage = lazy(() => import('./pages/AuditLogPage'));
+
+function PageFallback() {
+  return (
+    <div className="flex items-center justify-center py-24">
+      <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+    </div>
+  );
+}
 import { ToastProvider } from './components/ui/Toast';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -22,6 +31,7 @@ export default function App() {
   return (
     <ToastProvider>
       <BrowserRouter>
+        <Suspense fallback={<PageFallback />}>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route
@@ -41,6 +51,7 @@ export default function App() {
           </Route>
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>
+        </Suspense>
       </BrowserRouter>
     </ToastProvider>
   );

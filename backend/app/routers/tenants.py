@@ -4,9 +4,10 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import get_db
 from app.dependencies.auth import (
     get_current_user,
@@ -22,8 +23,9 @@ from app.schemas.auth import (
     TenantUpdate,
     UserCreate,
     UserResponse,
+    UserUpdate,
 )
-from app.services.audit_service import write_audit_log
+from app.services.audit_service import client_ip, write_audit_log
 from app.services.ingestion.normalizer import validate_gstin
 
 router = APIRouter()
@@ -34,7 +36,17 @@ async def create_tenant(
     payload: TenantCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> TenantResponse:
-    """Provision a new tenant organization (e.g., during onboarding or initial setup)."""
+    """Provision a new tenant organization.
+
+    Disabled unless ``ALLOW_TENANT_SELF_REGISTRATION=true``: an unauthenticated endpoint that
+    creates organisations should not be reachable on a production deployment. Operators
+    provision tenants with ``python scripts/seed.py`` instead.
+    """
+    if not settings.ALLOW_TENANT_SELF_REGISTRATION:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tenant self-registration is disabled on this server",
+        )
     if payload.gstin and not validate_gstin(payload.gstin):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -101,7 +113,7 @@ async def update_my_tenant(
         entity_id=tenant.id,
         old_value=old_values,
         new_value=new_values,
-        ip_address=request.client.host if request.client else None,
+        ip_address=client_ip(request),
     )
 
     await db.commit()
@@ -120,12 +132,12 @@ async def create_user_in_tenant(
     email_clean = payload.email.strip().lower()
 
     # Check for existing user in tenant
-    query = select(User).where(User.tenant_id == current_user.tenant_id, User.email == email_clean)
+    query = select(User).where(User.tenant_id == current_user.tenant_id, func.lower(User.email) == email_clean)
     result = await db.execute(query)
     existing = result.scalar_one_or_none()
     if existing:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_409_CONFLICT,
             detail="A user with this email address already exists in this organization",
         )
 
@@ -149,7 +161,7 @@ async def create_user_in_tenant(
         entity_type="User",
         entity_id=new_user.id,
         new_value={"email": new_user.email, "role": new_user.role.value, "full_name": new_user.full_name},
-        ip_address=request.client.host if request.client else None,
+        ip_address=client_ip(request),
     )
 
     await db.commit()
@@ -167,3 +179,55 @@ async def list_users_in_tenant(
     result = await db.execute(query)
     users = result.scalars().all()
     return [UserResponse.model_validate(u) for u in users]
+
+
+@router.patch("/me/users/{user_id}", response_model=UserResponse, summary="Update a user's role or status")
+async def update_user_in_tenant(
+    user_id: UUID,
+    payload: UserUpdate,
+    current_user: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    request: Request,
+) -> UserResponse:
+    """Change role, active flag or name of a user in the same tenant (Admin only).
+
+    Admins cannot demote or deactivate themselves, so a tenant can never lock itself out.
+    """
+    user = (
+        await db.execute(select(User).where(User.id == user_id, User.tenant_id == current_user.tenant_id))
+    ).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    if user.id == current_user.id and (
+        (payload.role is not None and payload.role != UserRole.ADMIN.value) or payload.is_active is False
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot demote or deactivate your own account",
+        )
+
+    old_values = {"role": user.role.value, "is_active": user.is_active, "full_name": user.full_name}
+    if payload.role is not None:
+        user.role = UserRole(payload.role)
+    if payload.is_active is not None:
+        user.is_active = payload.is_active
+    if payload.full_name is not None:
+        user.full_name = payload.full_name.strip()
+    new_values = {"role": user.role.value, "is_active": user.is_active, "full_name": user.full_name}
+
+    await write_audit_log(
+        db,
+        tenant_id=current_user.tenant_id,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        action=AuditAction.USER_UPDATED,
+        entity_type="User",
+        entity_id=user.id,
+        old_value=old_values,
+        new_value=new_values,
+        ip_address=client_ip(request),
+    )
+    await db.commit()
+    await db.refresh(user)
+    return UserResponse.model_validate(user)

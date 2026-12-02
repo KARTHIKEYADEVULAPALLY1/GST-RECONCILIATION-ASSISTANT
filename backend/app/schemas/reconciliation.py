@@ -4,7 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class SessionCreate(BaseModel):
@@ -12,7 +12,15 @@ class SessionCreate(BaseModel):
 
     period_month: int = Field(ge=1, le=12, description="Tax period month (1-12)")
     period_year: int = Field(ge=2017, le=2099, description="Tax period year (GST started July 2017)")
-    name: str = Field(max_length=255, description="Human readable session name")
+    name: str = Field(min_length=1, max_length=255, description="Human readable session name")
+
+    @field_validator("name")
+    @classmethod
+    def _strip_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Session name must not be blank")
+        return value
 
 
 class SessionResponse(BaseModel):
@@ -29,8 +37,33 @@ class SessionResponse(BaseModel):
     gstr2b_filename: str | None
     pr_record_count: int | None
     gstr2b_record_count: int | None
+    match_tolerance: Decimal | None = None
+    completed_at: datetime | None = None
     created_at: datetime
     created_by: UUID
+
+
+class ImportRowError(BaseModel):
+    """A spreadsheet row that could not be imported, with the reason."""
+
+    row_number: int
+    field: str
+    raw_value: Any = None
+    message: str
+    sheet: str | None = None
+
+
+class UploadResponse(SessionResponse):
+    """Session after an upload, plus what happened to every row of the file."""
+
+    total_rows: int
+    imported_count: int
+    rejected_row_count: int
+    skipped_rows: int = 0
+    errors: list[ImportRowError]
+    errors_truncated: bool = False
+    sheets_used: list[str] = []
+    notices: list[str] = []
 
 
 class PaginatedSessions(BaseModel):
@@ -53,10 +86,12 @@ class PRRecordSummary(BaseModel):
     supplier_name: str | None
     invoice_number: str
     invoice_date: date | None
+    document_type: str | None = None
     taxable_value: Decimal
     igst: Decimal
     cgst: Decimal
     sgst: Decimal
+    cess: Decimal = Decimal("0.00")
     total_tax: Decimal
 
 
@@ -72,10 +107,13 @@ class GSTR2BRecordSummary(BaseModel):
     invoice_date: date | None
     document_type: str | None
     reverse_charge: bool
+    place_of_supply: str | None = None
+    itc_availability: str | None = None
     taxable_value: Decimal
     igst: Decimal
     cgst: Decimal
     sgst: Decimal
+    cess: Decimal = Decimal("0.00")
     total_tax: Decimal
 
 
@@ -86,6 +124,7 @@ class MatchResultResponse(BaseModel):
 
     id: UUID
     match_status: str
+    original_status: str | None = None
     taxable_diff: Decimal | None
     tax_diff: Decimal | None
     mismatch_reason: str | None
@@ -110,7 +149,11 @@ class ManualLinkRequest(BaseModel):
 
 
 class SessionSummary(BaseModel):
-    """Statistical summary of reconciliation session outcomes."""
+    """Statistical summary of reconciliation session outcomes.
+
+    Category counts use the matching engine's verdict, so reviewer actions never move a
+    record out of its category; ``reviewed`` / ``pending_review`` track review progress.
+    """
 
     total_pr: int
     total_gstr2b: int
@@ -122,6 +165,13 @@ class SessionSummary(BaseModel):
     reviewed: int
     reconciliation_rate: float  # Percentage: matched / total_pr * 100
     total_records: int = 0
+    pending_review: int = 0  # exceptions (non-matched rows) not yet reviewed
+    # Monetary view (sum of total tax incl. cess), for ITC exposure at a glance.
+    pr_total_tax: Decimal = Decimal("0.00")
+    gstr2b_total_tax: Decimal = Decimal("0.00")
+    pr_only_tax: Decimal = Decimal("0.00")
+    gstr2b_only_tax: Decimal = Decimal("0.00")
+    mismatch_tax_diff: Decimal = Decimal("0.00")
 
 
 class PaginatedMatchResults(BaseModel):
@@ -134,12 +184,28 @@ class PaginatedMatchResults(BaseModel):
     total_pages: int
 
 
-class ValidationPreviewResponse(BaseModel):
-    """File validation preview reporting parse warnings and errors."""
+class ValidationIssue(BaseModel):
+    """Cross-record validation finding on an imported row."""
 
-    pr_errors: list[dict[str, Any]]
-    pr_warnings: list[dict[str, Any]]
-    gstr2b_errors: list[dict[str, Any]]
-    gstr2b_warnings: list[dict[str, Any]]
+    row_number: int
+    field: str
+    message: str
+    severity: str
+
+
+class ValidationPreviewResponse(BaseModel):
+    """Import rejections (errors) and cross-record validation findings (warnings)."""
+
+    pr_errors: list[ImportRowError]
+    pr_warnings: list[ValidationIssue]
+    gstr2b_errors: list[ImportRowError]
+    gstr2b_warnings: list[ValidationIssue]
     pr_valid_count: int
     gstr2b_valid_count: int
+
+
+class CompleteSessionRequest(BaseModel):
+    """Sign-off payload. ``force`` (Admin only) completes despite unreviewed exceptions."""
+
+    force: bool = False
+    note: str | None = Field(default=None, max_length=1000)

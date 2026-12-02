@@ -1,221 +1,210 @@
 # GST Reconciliation Assistant
 
-A **professional-grade financial workflow automation and compliance tool** for Chartered Accountant (CA) firms, tax practitioners, and businesses in India.
+Reconciles a client's **Purchase Register (books)** with the **GSTR-2B** statement from the GST portal. It is a working tool for Chartered Accountant (CA) firms and tax practitioners in India, and supports multiple firms (tenants), reviewer sign-off and a full audit trail.
 
-> **Legal Notice**: This tool assists in data reconciliation only. It does **not** replace a Chartered Accountant or automatically determine Input Tax Credit (ITC) eligibility under Section 16/17 of the CGST Act, 2017. Data matching ≠ legal compliance.
+> **Disclaimer:** this tool helps with reconciling data. It does **not** decide Input Tax Credit (ITC) eligibility under the CGST Act, 2017. Eligibility depends on conditions beyond data matching and needs professional judgement.
 
 ---
 
 ## Features
 
-- 📊 **Ingestion & Normalization** — Safe parsing of Excel/CSV files with GSTIN validation, invoice number normalization, and date standardization
-- ⚙️ **Deterministic Matching Engine** — Level-1 exact matching (Supplier GSTIN + Normalized Invoice No. + Tax values) with configurable tolerance
-- 🔍 **Review Workspace** — Side-by-side PR vs GSTR-2B comparison with Accept/Reject/Manual Link actions
-- 📋 **Immutable Audit Trail** — Every action logged with user, timestamp, old/new values
-- 📁 **Professional Excel Reports** — Color-coded multi-sheet workbooks with statutory disclaimer footer
-- 🔐 **Multi-tenant Isolation** — Full row-level tenant scoping, JWT authentication
+- **Ingestion that never drops rows silently.** Reads `.xlsx` and `.csv` files, including the **GST-portal GSTR-2B Excel export** (title rows, two-row merged headers, `B2B` + `B2B-CDNR` sheets).
+  - Every rejected row is reported with its sheet, row number and reason, and stays visible after a reload.
+  - Handles Indian number formats such as `1,23,456.50`, `₹ 500`, `(250.00)` and `-`.
+- **CESS support** on both sides. Total tax = IGST + CGST + SGST/UTGST + Cess.
+- **Deterministic Level-1 matching.**
+  - Key: supplier GSTIN + document type + normalised document number. Credit or debit notes never collide with an invoice that has the same number.
+  - Comparisons:
+    - Taxable value and total tax: exact, or within an optional rupee tolerance (capped at ₹100).
+    - Tax head split: catches IGST charged instead of CGST + SGST.
+    - Cess.
+    - Invoice dates: a difference is noted but doesn't change the status.
+  - Books often record credit notes as negatives, so credit notes are compared on absolute amounts.
+  - Reverse charge, credit/debit notes and *ITC not available per GSTR-2B* are flagged.
+- **Review workspace.**
+  - Accept, reject, undo, and manually link unmatched records.
+  - Records keep their engine category after review, so summaries and report tabs stay correct.
+  - A *Pending review* queue lists exceptions that haven't been reviewed yet.
+- **Sign-off.** *Complete* locks a session, which is only allowed once every exception has been reviewed (an Admin can force it, and the override is audited). An Admin can re-open a locked session.
+- **Excel workbook.** Generated fresh on every download, so it always reflects the latest reviews. It contains:
+  - Summary: counts, tax exposure, tolerance and who prepared it.
+  - All Records, plus optional tabs: Matched, Mismatches, PR-only, 2B-only, Duplicates, Reviewer Actions.
+  - Each row shows IGST/CGST/SGST/Cess for both sources.
+- **Append-only audit trail.** Uploads, matching runs, reviews, links, sign-off and re-open, deletions and report downloads are all logged with user, time and IP. A PostgreSQL rule rejects updates and deletes on the audit table.
+- **Multi-tenant role-based access control.** Every query is scoped to the tenant.
+
+| Role | Can do |
+|---|---|
+| **Admin** | Everything a Reviewer can, plus manage users (create, change role, deactivate), force sign-off, re-open completed sessions and delete draft sessions. |
+| **Reviewer** | Create sessions, upload files, run matching, accept/reject/undo, manually link, sign off. |
+| **Viewer** | Read only: dashboards, results, the session audit trail and report downloads. |
 
 ---
 
-## Tech Stack
+## Tech stack
 
 | Layer | Technology |
 |---|---|
-| Frontend | React 19, Vite 6, TypeScript 5.7, Tailwind CSS 4, Lucide |
-| State | Zustand 5, TanStack Query 5, React Router 7 |
-| Backend | Python 3.12, FastAPI 0.115, Pydantic v2 |
-| Data | Polars 1.17, openpyxl 3.1, `decimal.Decimal` (strict) |
-| Database | PostgreSQL 16, SQLAlchemy 2.0 async, Alembic |
-| Testing | Pytest, pytest-asyncio, httpx |
+| Frontend | React 19, Vite 6, TypeScript 5.7, Tailwind CSS 4, TanStack Query 5, Zustand 5, React Router 7 |
+| Backend | Python 3.12, FastAPI 0.115, Pydantic v2, SQLAlchemy 2 (async), Alembic |
+| Data | openpyxl (read-only and write-only streaming), stdlib `csv`, `decimal.Decimal` (no floats in money arithmetic) |
+| Auth | JWT (PyJWT, HS256), bcrypt |
+| Database | PostgreSQL 16 |
+| Serving | Uvicorn (multi-worker) behind nginx (SPA + `/api` reverse proxy) |
+| Tests | pytest + pytest-asyncio + httpx, on SQLite or PostgreSQL. GitHub Actions CI. |
 
 ---
 
-## Quick Start
+## Quick start (Docker, development)
 
-### Prerequisites
-- Docker Desktop (or Docker + Docker Compose)
-- Python 3.12+ (for local backend dev)
-- Node.js 22+ (for local frontend dev)
-
-### 1. Clone & Configure
+Prerequisite: Docker Desktop, or Docker Engine with Compose v2.24 or later.
 
 ```bash
-git clone <repo-url>
-cd "GST RECONCILIATION ASSISTANT"
+cp .env.example .env               # optional for development; defaults work as they are
+docker compose up --build          # PostgreSQL + API (hot reload) + Vite dev server
+docker compose exec backend python scripts/seed.py
+```
 
-# Copy and edit environment variables
+| What | Where |
+|---|---|
+| App | http://localhost:5173 |
+| API docs (Swagger) | http://localhost:8000/api/docs |
+| Health | `GET /api/health` (liveness), `GET /api/health/ready` (checks the database) |
+
+Migrations run automatically when the backend container starts.
+
+The seed creates the tenant **Demo CA Firm** with these demo users (development only):
+
+| Email | Password | Role |
+|---|---|---|
+| `admin@demo.com` | `admin123` | Admin |
+| `reviewer@demo.com` | `reviewer123` | Reviewer |
+| `viewer@demo.com` | `viewer123` | Viewer |
+
+Re-running the seed never changes existing users unless you pass `--reset-passwords`.
+
+## Production deployment
+
+```bash
 cp .env.example .env
-# Edit .env — set SECRET_KEY to a random 32+ char string
+# Edit .env:
+#   ENVIRONMENT=production
+#   SECRET_KEY=<python -c "import secrets; print(secrets.token_hex(32))">
+#   POSTGRES_PASSWORD=<python -c "import secrets; print(secrets.token_hex(24))">
+#   ALLOWED_ORIGINS=https://gst.your-firm.in
+docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml exec \
+  -e SEED_TENANT_NAME="Your Firm" -e SEED_ADMIN_EMAIL=you@your-firm.in \
+  backend python scripts/seed.py      # prints a generated admin password once
 ```
 
-### 2. Start with Docker Compose
+- Only nginx is published (`HTTP_PORT`, default 80). PostgreSQL and the API stay on the internal network. Put TLS in front of nginx and turn on HSTS in `frontend/security-headers.conf`.
+- When `ENVIRONMENT=production`, the API **refuses to start** if any of these is true:
+  - `SECRET_KEY` is the placeholder or shorter than 32 characters.
+  - The database password is the default `gst_pass`, or `DATABASE_URL` points to SQLite.
+  - `DEBUG=true`.
+  - `ALLOWED_ORIGINS` contains `*` or is empty.
+  - bcrypt cost is below 12.
+
+  Swagger is turned off in production (set `ENABLE_API_DOCS=true` to override).
+- Tenant self-registration (`POST /api/tenants/`) is off. Create firms with `scripts/seed.py`.
+- Login is throttled after `LOGIN_MAX_FAILED_ATTEMPTS` failures per IP + email. The counter is per process, so if you run several replicas, add rate limiting at the proxy as well.
+
+## Local development (without Docker)
 
 ```bash
-docker-compose up -d
-```
-
-This starts:
-- **PostgreSQL 16** on port `5432`
-- **FastAPI backend** on port `8000` (with hot reload)
-- **Vite frontend** on port `5173`
-
-### 3. Run Database Migrations
-
-```bash
-docker-compose exec backend alembic upgrade head
-```
-
-### 4. Create First Tenant & Admin User
-
-```bash
-docker-compose exec backend python scripts/seed.py
-```
-
-This creates:
-- Tenant: `Demo CA Firm`
-- Admin user: `admin@demo.com` / `admin123` (change immediately in production)
-
-### 5. Access the App
-
-- **Frontend**: http://localhost:5173
-- **API Docs**: http://localhost:8000/api/docs
-
----
-
-## Local Development (without Docker)
-
-### Backend
-
-```bash
+# Backend: needs a running PostgreSQL. backend/scripts/setup_db.sql creates the dev role and database.
 cd backend
-python -m venv .venv
-.venv\Scripts\activate      # Windows
-source .venv/bin/activate   # Linux/macOS
-
-pip install -r requirements.txt
-
-# Configure DATABASE_URL in .env
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
 alembic upgrade head
+python scripts/seed.py
 uvicorn app.main:app --reload --port 8000
-```
 
-### Frontend
-
-```bash
+# Frontend (in another terminal). Vite proxies /api to http://localhost:8000.
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
----
-
-## Running Tests
+## Tests and checks
 
 ```bash
 cd backend
-pip install pytest pytest-asyncio httpx aiosqlite
-pytest tests/ -v --tb=short
+pytest -q                                   # SQLite, a fresh DB per test
+TEST_DATABASE_URL=postgresql+asyncpg://gst_user:gst_pass@localhost:5432/gst_test pytest -q   # PostgreSQL
+ruff check . --select F,E9,B --ignore B008
+alembic check                               # models and migrations are in sync
+
+npm --prefix frontend run type-check
+npm --prefix frontend run build
 ```
+
+CI (`.github/workflows/ci.yml`) runs all of the above against PostgreSQL 16.
 
 ---
 
-## Project Structure
+## Input files
 
-```
-GST RECONCILIATION ASSISTANT/
-├── backend/
-│   ├── app/
-│   │   ├── models/          # SQLAlchemy ORM models
-│   │   ├── schemas/         # Pydantic v2 request/response schemas
-│   │   ├── routers/         # FastAPI route handlers
-│   │   ├── services/
-│   │   │   ├── ingestion/   # Polars parser + normalizer + validator
-│   │   │   ├── matching/    # Deterministic matching engine
-│   │   │   └── reporting/   # Excel report generator (openpyxl)
-│   │   ├── dependencies/    # FastAPI auth dependencies
-│   │   └── middleware/      # Tenant context + error handlers
-│   ├── alembic/             # Database migration scripts
-│   └── tests/               # Pytest test suite
-├── frontend/
-│   └── src/
-│       ├── pages/           # Route-level page components
-│       ├── components/      # Reusable UI components
-│       ├── hooks/           # TanStack Query hooks
-│       ├── api/             # Typed fetch-based API client
-│       ├── store/           # Zustand auth store
-│       └── types/           # TypeScript interfaces
-├── docker-compose.yml
-├── .env.example
-└── README.md
-```
+**Purchase Register.** One sheet (or a CSV, separated by `,` `;` or tab) with a header row. Header names are matched case-insensitively, and common Tally/ERP variants are accepted:
 
----
+| Field | Required | Example headers |
+|---|---|---|
+| Supplier GSTIN | ✔ | `Supplier GSTIN`, `GSTIN`, `Party GSTIN`, `GSTIN of supplier` |
+| Invoice / note number | ✔ | `Invoice No`, `Bill No`, `Document Number`, `Note Number` |
+| Taxable value | ✔ | `Taxable Value`, `Taxable Amount`, `Assessable Value` |
+| IGST / CGST / SGST / Cess | – | `IGST`, `Integrated Tax`, `CGST Amount`, `State/UT Tax`, `UTGST`, `Cess` |
+| Supplier name, date, document type | – | `Party Name`, `Bill Date`, `Voucher Type` / `Document Type` |
 
-## Workflow Overview
+**GSTR-2B.** Upload the Excel file downloaded from the portal as it is.
+- The `B2B` and `B2B-CDNR` sheets are read together.
+- Amendment, ISD and import sheets are listed as *not reconciled* in the upload notices.
+- A flat `.xlsx` or `.csv` with equivalent headers also works.
 
-```
-1. Create Session (Month/Year period)
-       ↓
-2. Upload Purchase Register (Excel/CSV)
-       ↓
-3. Upload GSTR-2B (Govt. portal Excel)
-       ↓
-4. Review Validation Warnings
-       ↓
-5. Run Matching Engine
-       ↓
-6. Review Workspace (Accept / Reject / Manual Link)
-       ↓
-7. Generate & Download Excel Report
-       ↓
-8. Audit Log (immutable, full history)
-```
+Legacy `.xls` files are rejected with a request to save them as `.xlsx`.
 
----
+## Matching results
 
-## Matching Engine Logic
-
-The matching engine performs **deterministic Level-1 matching**:
-
-1. **Key**: `(Supplier GSTIN, Normalized Invoice Number)`
-2. **Normalize**: Strip `-`, `/`, `\`, space from invoice numbers; uppercase
-3. **Match**: Exact equality on `taxable_value` and `total_tax` (using `decimal.Decimal`)
-4. **Result Classification**:
-
-| Status | Meaning |
+| Category (`original_status`) | Meaning |
 |---|---|
-| `MATCHED` | Exact match on all fields |
-| `MATCHED_WITH_TOLERANCE` | Within configurable rupee tolerance |
-| `AMOUNT_MISMATCH` | Key matches but amounts differ |
-| `PR_ONLY` | In Purchase Register, missing in GSTR-2B |
-| `GSTR2B_ONLY` | In GSTR-2B, missing in Purchase Register |
-| `DUPLICATE_IN_PR` | Duplicate invoice number in PR |
-| `DUPLICATE_IN_GSTR2B` | Duplicate in GSTR-2B |
-| `MANUALLY_LINKED` | Reviewer manually matched |
-| `ACCEPTED_BY_REVIEWER` | Reviewer accepted a discrepancy |
-| `REJECTED_BY_REVIEWER` | Reviewer rejected/disputed |
+| `matched` / `matched_with_tolerance` | Same key, and the amounts and tax heads agree (exactly or within the tolerance) |
+| `amount_mismatch` | Same key, but the taxable value, total tax, tax head split or cess differs |
+| `pr_only` | In the Purchase Register, not in GSTR-2B |
+| `gstr2b_only` | In GSTR-2B, not in the Purchase Register |
+| `duplicate_in_pr` / `duplicate_in_gstr2b` | The same key appears more than once in one source |
 
-> **Important**: `float` is strictly forbidden in all financial arithmetic. All amounts use `decimal.Decimal` with `ROUND_HALF_UP` to 2 decimal places.
+`match_status` also records the reviewer's decision: `accepted_by_reviewer`, `rejected_by_reviewer` or `manually_linked`.
 
----
+Re-uploading either file, or re-running matching, replaces earlier results and their review decisions. The UI warns before doing this.
 
-## Security Considerations
+## Project structure
 
-- Change `SECRET_KEY` to a random 32+ character value before production
-- Change default admin password immediately after first login
-- Keep `.env` out of version control (`.gitignore` covers this)
-- The audit log table has PostgreSQL-level `RULE` preventing `UPDATE`/`DELETE`
+```
+backend/
+  app/
+    routers/         auth, tenants, reconciliations (sessions, uploads, matching, sign-off), review, reports, audit
+    services/
+      ingestion/     parser (header detection, portal sheets), normaliser, validator
+      matching/      engine, document classifier, Decimal helpers
+      reporting/     Excel workbook generator
+      session_service.py   tenant-scoped lookups, locking, SQL summaries
+    models/ schemas/ dependencies/ middleware/
+  alembic/versions/  0001 initial schema, 0002 CESS / document type / engine verdict / sign-off
+  scripts/seed.py    first tenant and users
+  tests/
+frontend/
+  src/pages, components, hooks (TanStack Query + permissions), api/client.ts
+  Dockerfile + nginx.conf (production), Dockerfile.dev (Vite)
+docker-compose.yml        development
+docker-compose.prod.yml   production
+```
 
----
+## Data handling
 
-## Data Privacy
+- Every table carries `tenant_id`, and every query filters by the caller's tenant. Requests for another tenant's records return 404.
+- Uploaded files are parsed in memory and never written to disk. The mapped cells of each row are stored as JSON for traceability.
+- Money is stored as `NUMERIC(15,2)` and calculated with `decimal.Decimal`, rounding `ROUND_HALF_UP` to 2 decimal places.
 
-- All data is scoped by `tenant_id` — no cross-tenant data leakage
-- Uploaded files are parsed in-memory and not stored on disk
-- Raw row data is stored in JSONB for traceability, not separately on disk
+## Licence
 
----
-
-## License
-
-Proprietary. For CA firm internal use. Contact the development team for licensing.
+Proprietary. For CA firm internal use.

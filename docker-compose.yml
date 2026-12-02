@@ -1,7 +1,6 @@
+# Local development stack: PostgreSQL + FastAPI (hot reload) + Vite dev server.
+# For production use docker-compose.prod.yml.
 services:
-  # ─────────────────────────────────────────────
-  # PostgreSQL 16
-  # ─────────────────────────────────────────────
   postgres:
     image: postgres:16-alpine
     container_name: gst_postgres
@@ -9,9 +8,9 @@ services:
     environment:
       POSTGRES_DB: gst_reconciliation
       POSTGRES_USER: gst_user
-      POSTGRES_PASSWORD: gst_pass
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gst_pass}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432" # reachable from this machine only
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -20,19 +19,17 @@ services:
       timeout: 5s
       retries: 5
 
-  # ─────────────────────────────────────────────
-  # FastAPI Backend
-  # ─────────────────────────────────────────────
   backend:
     build:
       context: ./backend
-      dockerfile: Dockerfile
     container_name: gst_backend
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
-      DATABASE_URL: postgresql+asyncpg://gst_user:gst_pass@postgres:5432/gst_reconciliation
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+asyncpg://gst_user:${POSTGRES_PASSWORD:-gst_pass}@postgres:5432/gst_reconciliation
     ports:
       - "8000:8000"
     volumes:
@@ -44,9 +41,6 @@ services:
       sh -c "alembic upgrade head &&
              uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
-  # ─────────────────────────────────────────────
-  # React Frontend (dev server)
-  # ─────────────────────────────────────────────
   frontend:
     build:
       context: ./frontend
@@ -59,12 +53,11 @@ services:
       - ./frontend:/app
       - /app/node_modules
     environment:
-      - VITE_API_URL=http://localhost:8000
-      - VITE_PROXY_TARGET=http://backend:8000
+      # Browser calls go to the Vite dev server, which proxies /api to the backend container.
+      VITE_PROXY_TARGET: http://backend:8000
     depends_on:
       - backend
 
 volumes:
   postgres_data:
     name: gst_postgres_data
-
