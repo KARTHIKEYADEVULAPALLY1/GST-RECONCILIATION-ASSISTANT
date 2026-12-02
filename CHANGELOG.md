@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.3.0 — 2026-12-02
+
+### Added
+- **Suggested matches** (`GET /api/review/sessions/{id}/suggestions`, Review page panel). Unreviewed PR-only and GSTR-2B-only records of the same supplier GSTIN and document type are paired when:
+  - invoice numbers are equal once prefixes, financial-year tags and leading zeros are ignored (series letters are kept);
+  - they differ by one character;
+  - or, with no number evidence, amounts and date are identical.
+
+  Each pair gets a 0–100 score, *High* / *Medium* confidence and the reasons. Assignment is one-to-one (best score wins). Suggestions are never applied automatically: **Link** (or **Link all high-confidence**) uses the audited manual-link, and **Dismiss** hides a suggestion for the browser tab.
+
+### Fixed
+- Manual links compare credit notes on absolute amounts (books often record them as negatives), matching the engine. Previously such links showed a false difference.
+
 ## 2.2.0 — 2026-12-02
 
 ### Added

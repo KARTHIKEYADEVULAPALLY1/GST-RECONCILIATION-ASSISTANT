@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 
 DEFAULT_SECRET_KEY = "change-this-in-production-use-32-char-min"
 DEFAULT_DB_PASSWORD = "gst_pass"

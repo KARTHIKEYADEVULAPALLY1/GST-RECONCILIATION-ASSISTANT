@@ -26,6 +26,12 @@ Reconciles a client's **Purchase Register (books)** with the **GSTR-2B** stateme
     - Invoice dates: a difference is noted but doesn't change the status.
   - Books often record credit notes as negatives, so credit notes are compared on absolute amounts.
   - Reverse charge, credit/debit notes and *ITC not available per GSTR-2B* are flagged.
+- **Suggested matches.** For records the exact engine left unpaired, the Review page suggests likely pairs from the same supplier and document type, with a 0–100 score and the reasons. It catches:
+  - the same number written differently (`INV/001/24-25` vs `1`: prefixes, financial-year tags and leading zeros ignored; series letters kept);
+  - one-character typos;
+  - identical amounts on the same date.
+
+  Nothing is linked automatically. Reviewers confirm each suggestion (or all high-confidence ones at once) through the audited manual-link, or dismiss it.
 - **Review workspace.**
   - Accept, reject, undo, and manually link unmatched records.
   - Records keep their engine category after review, so summaries and report tabs stay correct.

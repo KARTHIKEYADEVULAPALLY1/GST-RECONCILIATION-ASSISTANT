@@ -213,3 +213,23 @@ class CompleteSessionRequest(BaseModel):
 
     force: bool = False
     note: str | None = Field(default=None, max_length=1000)
+
+
+class SuggestedMatch(BaseModel):
+    """A proposed pairing of a PR-only and a GSTR-2B-only record (never applied automatically)."""
+
+    pr_match_id: UUID
+    gstr2b_match_id: UUID
+    pr_record: PRRecordSummary
+    gstr2b_record: GSTR2BRecordSummary
+    score: int = Field(ge=0, le=100)
+    confidence: str  # "high" | "medium"
+    reasons: list[str]
+    taxable_diff: Decimal
+    tax_diff: Decimal
+
+
+class SuggestedMatchList(BaseModel):
+    items: list[SuggestedMatch]
+    total: int
+    high_confidence: int
