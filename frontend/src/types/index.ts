@@ -209,3 +209,21 @@ export type ReportSection =
   | 'gstr2b_only'
   | 'duplicates'
   | 'audit_log';
+
+export interface SuggestedMatch {
+  pr_match_id: string;
+  gstr2b_match_id: string;
+  pr_record: PRRecordSummary;
+  gstr2b_record: GSTR2BRecordSummary;
+  score: number;
+  confidence: 'high' | 'medium';
+  reasons: string[];
+  taxable_diff: string;
+  tax_diff: string;
+}
+
+export interface SuggestedMatchList {
+  items: SuggestedMatch[];
+  total: number;
+  high_confidence: number;
+}

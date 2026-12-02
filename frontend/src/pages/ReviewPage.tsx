@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import ReconciliationTable from '../components/review/ReconciliationTable';
 import ManualLinkModal from '../components/review/ManualLinkModal';
+import SuggestedMatchesPanel from '../components/review/SuggestedMatchesPanel';
 import {
   useSession,
   useSessionSummary,
@@ -335,6 +336,9 @@ export default function ReviewPage() {
           />
         </div>
       </div>
+
+      {/* Suggested pairs for records the exact engine could not match */}
+      <SuggestedMatchesPanel sessionId={sessionId} canAct={canModifySession} />
 
       {/* 4. Main Side-by-Side Reconciliation Table */}
       <ReconciliationTable

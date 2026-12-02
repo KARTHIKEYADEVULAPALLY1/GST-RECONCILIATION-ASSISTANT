@@ -137,3 +137,8 @@
 - [x] GSTR-2B taxpayer GSTIN check against the client's GSTIN
 - [x] Clients page, New Session client picker, Dashboard client filter/column, client shown on session pages and in reports
 - [x] 155 tests on SQLite and PostgreSQL 16; migration verified on existing data; browser test of the full client flow
+
+## Phase 9: Suggested matches (v2.3.0)
+- [x] Suggestion engine (normalised numbers, typos, amount/date evidence, one-to-one), endpoint, Review page panel with Link / Link all high-confidence / Dismiss
+- [x] Credit-note-aware differences for manual links
+- [x] 177 tests on SQLite and PostgreSQL 16; browser test on near-miss data

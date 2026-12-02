@@ -20,6 +20,15 @@ export function useSessionsList(page = 1, pageSize = 20, clientId?: string) {
   });
 }
 
+// Suggested pairs for unmatched records (refreshed whenever review data changes)
+export function useSuggestions(sessionId: string, enabled = true) {
+  return useQuery({
+    queryKey: [...reconciliationKeys.all, 'suggestions', sessionId] as const,
+    queryFn: () => reviewApi.suggestions(sessionId),
+    enabled: Boolean(sessionId) && enabled,
+  });
+}
+
 // The firm's clients
 export const clientKeys = {
   all: ['clients'] as const,

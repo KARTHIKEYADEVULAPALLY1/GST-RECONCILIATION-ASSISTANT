@@ -1,11 +1,12 @@
 """Reviewer workflow: accept, reject, reset and manually link reconciliation records."""
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -19,9 +20,11 @@ from app.schemas.reconciliation import (
     MatchResultResponse,
     ReviewActionRequest,
     SessionSummary,
+    SuggestedMatch,
+    SuggestedMatchList,
 )
 from app.services.audit_service import client_ip, write_audit_log
-from app.services.matching.decimal_utils import compute_diff
+from app.services.matching.suggestions import Candidate, pair_differences, suggest_matches
 from app.services.session_service import compute_session_summary, ensure_editable, get_session_or_404
 
 router = APIRouter()
@@ -207,8 +210,10 @@ async def manual_link(
     for row in existing:
         await db.delete(row)
 
-    taxable_diff = compute_diff(pr_rec.taxable_value, gstr_rec.taxable_value)
-    tax_diff = compute_diff(pr_rec.total_tax, gstr_rec.total_tax)
+    taxable_diff, tax_diff = pair_differences(
+        pr_rec.invoice_number, pr_rec.document_type, pr_rec.taxable_value, pr_rec.total_tax,
+        gstr_rec.invoice_number, gstr_rec.document_type, gstr_rec.taxable_value, gstr_rec.total_tax,
+    )
     has_diff = bool(taxable_diff) or bool(tax_diff)
 
     manual_match = MatchResult(
@@ -271,3 +276,81 @@ async def get_reviewer_summary(
     """Aggregate summary stats for the review workspace (read-only, any role)."""
     await get_session_or_404(db, session_id, current_user.tenant_id)
     return await compute_session_summary(db, session_id, current_user.tenant_id)
+
+
+@router.get(
+    "/sessions/{session_id}/suggestions",
+    response_model=SuggestedMatchList,
+    summary="Suggested pairs for unmatched records",
+)
+async def get_suggested_matches(
+    session_id: UUID,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> SuggestedMatchList:
+    """Propose likely pairs between unreviewed PR-only and GSTR-2B-only records of the same
+    supplier (different number formats, typos, or same amount and date).
+
+    Read-only: confirm a suggestion with ``POST /api/review/matches/manual-link``.
+    """
+    await get_session_or_404(db, session_id, current_user.tenant_id)
+    engine_status = func.coalesce(MatchResult.original_status, MatchResult.match_status)
+    rows = (
+        await db.execute(
+            select(MatchResult)
+            .options(selectinload(MatchResult.pr_record), selectinload(MatchResult.gstr2b_record))
+            .where(
+                MatchResult.session_id == session_id,
+                MatchResult.tenant_id == current_user.tenant_id,
+                MatchResult.reviewed_at.is_(None),
+                engine_status.in_([MatchStatus.PR_ONLY, MatchStatus.GSTR2B_ONLY]),
+            )
+        )
+    ).scalars().all()
+
+    pr_only: list[Candidate] = []
+    gstr2b_only: list[Candidate] = []
+    records: dict[str, object] = {}
+    for row in rows:
+        rec = row.pr_record if row.pr_record_id and not row.gstr2b_record_id else (
+            row.gstr2b_record if row.gstr2b_record_id and not row.pr_record_id else None
+        )
+        if rec is None:
+            continue
+        candidate = Candidate(
+            match_id=str(row.id),
+            record_id=str(rec.id),
+            supplier_gstin=rec.supplier_gstin,
+            invoice_number=rec.invoice_number,
+            document_type=rec.document_type,
+            invoice_date=rec.invoice_date,
+            taxable_value=rec.taxable_value,
+            total_tax=rec.total_tax,
+        )
+        records[str(rec.id)] = rec
+        (pr_only if row.pr_record_id else gstr2b_only).append(candidate)
+
+    suggestions = await asyncio.to_thread(suggest_matches, pr_only, gstr2b_only)
+    items = [
+        SuggestedMatch(
+            pr_match_id=UUID(s.pr.match_id),
+            gstr2b_match_id=UUID(s.gstr2b.match_id),
+            pr_record=records[s.pr.record_id],
+            gstr2b_record=records[s.gstr2b.record_id],
+            score=s.score,
+            confidence=s.confidence,
+            reasons=s.reasons,
+            taxable_diff=diffs[0],
+            tax_diff=diffs[1],
+        )
+        for s in suggestions
+        for diffs in [pair_differences(
+            s.pr.invoice_number, s.pr.document_type, s.pr.taxable_value, s.pr.total_tax,
+            s.gstr2b.invoice_number, s.gstr2b.document_type, s.gstr2b.taxable_value, s.gstr2b.total_tax,
+        )]
+    ]
+    return SuggestedMatchList(
+        items=items,
+        total=len(items),
+        high_confidence=sum(1 for i in items if i.confidence == "high"),
+    )

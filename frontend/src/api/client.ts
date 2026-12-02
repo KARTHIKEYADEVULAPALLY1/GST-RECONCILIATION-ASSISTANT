@@ -14,6 +14,7 @@ import type {
   ReportSection,
   UploadResponse,
   ValidationPreviewResponse,
+  SuggestedMatchList,
 } from '../types';
 
 const BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -381,6 +382,8 @@ export const reviewApi = {
       method: 'PATCH',
       body: JSON.stringify({ reviewer_note: note || null }),
     }),
+  suggestions: (sessionId: string) =>
+    request<SuggestedMatchList>(`/api/review/sessions/${sessionId}/suggestions`),
   reset: (matchId: string) =>
     request<MatchResult>(`/api/review/matches/${matchId}/reset`, { method: 'PATCH' }),
   manualLink: (prId: string, gstr2bId: string, note?: string) =>

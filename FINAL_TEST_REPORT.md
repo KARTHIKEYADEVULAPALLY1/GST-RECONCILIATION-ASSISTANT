@@ -1,4 +1,4 @@
-# GST Reconciliation Assistant — Test Report (v2.2.0)
+# GST Reconciliation Assistant — Test Report (v2.3.0)
 
 **Date:** 2 December 2026 · **Environment:** Linux, Python 3.13 (CI: 3.12), Node.js 22, PostgreSQL 16, Docker Engine 29
 
@@ -14,9 +14,10 @@
 | `test_workflow.py` — upload import report, size/type limits, tax-exposure summary, ordering & filters, review persistence & undo, re-upload invalidation, sign-off lock / re-open, manual-link safety, fresh reports with section selection, period uniqueness & audited delete | 11 | ✅ | ✅ |
 | `test_registration.py` — sign-up creates firm + Admin, duplicate email, validation, disabled switch, per-IP throttle, isolation, environment default | 7 | ✅ | ✅ |
 | `test_clients.py` — client CRUD, one session per client per month, archive/edit/delete rules and roles, tenant isolation, taxpayer-GSTIN detection, wrong-client GSTR-2B refused, client named in report | 8 | ✅ | ✅ |
+| `test_suggestions.py` — invoice-number normalisation (prefixes, FY tags, leading zeros, series letters), scoring (format difference, typo, amount difference, no-number evidence), never across suppliers / series / document types, credit notes, one-to-one assignment, endpoint, linking, reviewed rows excluded, viewer read-only, tenant scope | 22 | ✅ | ✅ |
 | `test_api.py` — full end-to-end workflow | 1 | ✅ | ✅ |
 | `test_review_summary.py` — category preservation across reviews | 1 | ✅ | ✅ |
-| **Total** | **155** | **155 passed** | **155 passed** |
+| **Total** | **177** | **177 passed** | **177 passed** |
 
 Other checks:
 
@@ -24,6 +25,7 @@ Other checks:
 |---|---|
 | Repeated runs (stability) | ✅ passed ×3, no flaky tests |
 | Dev compose with custom `POSTGRES_HOST_PORT` / `POSTGRES_VOLUME_NAME`: Postgres healthy on the custom port, project-scoped container name | ✅ |
+| Browser: near-miss data (format differences, typo, credit note) → 4 suggestions (3 high) → *Link all high-confidence* → match rate 20% → 80%, typo left for review → Dismiss persists across reload | ✅ no console errors |
 | Migration `0003` on existing data (PostgreSQL 16): one client per firm with sessions, all sessions attached, reversible, `alembic check` clean | ✅ |
 | Browser: sign-up → Clients (add, GSTIN validation) → New Session from a client → wrong client's GSTR-2B refused, correct one verified → Dashboard client filter → duplicate month blocked | ✅ no console errors |
 | Browser: sign-up → Team (add member) → member sign-in → change password → re-login; eye toggle; no demo credentials | ✅ no console errors |
