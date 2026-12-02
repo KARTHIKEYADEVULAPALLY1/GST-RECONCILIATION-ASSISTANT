@@ -17,6 +17,8 @@ export default function TopBar() {
     pageTitle = 'Clients';
   } else if (path.startsWith('/team')) {
     pageTitle = 'Team & Access';
+  } else if (path.includes('/ims')) {
+    pageTitle = 'IMS Action List';
   } else if (path.includes('/upload')) {
     const sessionMatch = path.match(/\/sessions\/([^/]+)/);
     const sessionId = sessionMatch ? sessionMatch[1] : '';

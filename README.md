@@ -47,6 +47,11 @@ Reconciles a client's **Purchase Register (books)** with the **GSTR-2B** stateme
   - reported by the supplier but not in the books.
 
   For each supplier there's a tax-at-stake figure, an Excel workbook (index plus one sheet per supplier, or a single supplier's sheet) and ready-to-send email text in neutral wording. Items a reviewer accepted are left out.
+- **IMS action list** (*IMS Actions* page per session). Decision support only; nothing is sent to the GST portal.
+  - Every GSTR-2B record gets a recommended action (Accept, Reject or Keep pending), with the reason and where it came from: the matching result, a review decision, an earlier month, or reverse charge.
+  - Reviewers can override any recommendation (audited), and the list exports to Excel to work through on the portal.
+  - The page reminds users that records with no action are deemed accepted when GSTR-2B is generated, that acceptance doesn't decide ITC eligibility, and that "pending" is restricted for some credit notes.
+- **Carry-forward across months.** Unresolved "in books, not in GSTR-2B" items from a client's earlier months are tracked into later ones: either *found in this month's GSTR-2B* (and recommended for Accept), or *missing for N months*, with the Section 16(4) deadline (30 November after the financial year, or the annual return date if earlier).
 - **Append-only audit trail.** Uploads, matching runs, reviews, links, sign-off and re-open, deletions and report downloads are all logged with user, time and IP. A PostgreSQL rule rejects updates and deletes on the audit table.
 - **Multi-tenant role-based access control.** Every query is scoped to the tenant.
 
@@ -226,7 +231,7 @@ backend/
       reporting/     Excel workbook generator
       session_service.py   tenant-scoped lookups, locking, SQL summaries
     models/ schemas/ dependencies/ middleware/
-  alembic/versions/  0001 initial schema, 0002 CESS / document type / engine verdict / sign-off, 0003 clients
+  alembic/versions/  0001 initial schema, 0002 CESS / document type / engine verdict / sign-off, 0003 clients, 0004 IMS action overrides
   scripts/seed.py    first tenant and users
   tests/
 frontend/

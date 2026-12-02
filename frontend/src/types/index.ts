@@ -260,3 +260,51 @@ export interface SupplierFollowUpList {
   period_label: string;
   suppliers: SupplierFollowUp[];
 }
+
+export type ImsAction = 'accept' | 'reject' | 'pending';
+
+export interface ImsItem {
+  gstr2b_record_id: string;
+  supplier_gstin: string;
+  supplier_name: string | null;
+  invoice_number: string;
+  invoice_date: string | null;
+  document_type: string | null;
+  taxable_value: string;
+  total_tax: string;
+  reverse_charge: boolean;
+  action: ImsAction | 'not_in_ims';
+  recommended_action: ImsAction | 'not_in_ims';
+  source: 'override' | 'reverse_charge' | 'reviewer' | 'engine' | 'carry_forward';
+  reason: string;
+  warnings: string[];
+  override_action: ImsAction | null;
+  override_note: string | null;
+  override_at: string | null;
+}
+
+export interface CarryForwardItem {
+  origin_session_id: string;
+  origin_period: string;
+  supplier_gstin: string;
+  supplier_name: string | null;
+  invoice_number: string;
+  invoice_date: string | null;
+  taxable_value: string;
+  total_tax: string;
+  months_outstanding: number;
+  status: 'found_this_month' | 'still_missing';
+  found_record_id: string | null;
+  itc_deadline: string;
+  days_to_deadline: number;
+  deadline_status: 'ok' | 'due_soon' | 'passed';
+}
+
+export interface ImsActionList {
+  period_label: string;
+  client_name: string | null;
+  client_gstin: string | null;
+  summary: { accept: number; reject: number; pending: number; not_in_ims: number };
+  items: ImsItem[];
+  carry_forward: CarryForwardItem[];
+}
