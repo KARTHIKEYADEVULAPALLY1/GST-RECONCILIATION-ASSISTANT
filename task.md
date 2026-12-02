@@ -142,3 +142,8 @@
 - [x] Suggestion engine (normalised numbers, typos, amount/date evidence, one-to-one), endpoint, Review page panel with Link / Link all high-confidence / Dismiss
 - [x] Credit-note-aware differences for manual links
 - [x] 177 tests on SQLite and PostgreSQL 16; browser test on near-miss data
+
+## Phase 10: Supplier follow-up statements (v2.4.0)
+- [x] Per-supplier grouping (missing in 2B / different values / not in books), tax at stake, email text, workbook (index + sheet per supplier), endpoints, audit
+- [x] Reports page section: expand, copy email, download all / one
+- [x] 180 tests on SQLite and PostgreSQL 16; browser test

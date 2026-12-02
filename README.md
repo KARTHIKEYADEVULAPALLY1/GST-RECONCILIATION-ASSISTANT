@@ -41,6 +41,12 @@ Reconciles a client's **Purchase Register (books)** with the **GSTR-2B** stateme
   - Summary: counts, tax exposure, tolerance and who prepared it.
   - All Records, plus optional tabs: Matched, Mismatches, PR-only, 2B-only, Duplicates, Reviewer Actions.
   - Each row shows IGST/CGST/SGST/Cess for both sources.
+- **Supplier follow-up statements** (Reports page). Open items are grouped by supplier:
+  - in the books but not in GSTR-2B;
+  - reported with different values;
+  - reported by the supplier but not in the books.
+
+  For each supplier there's a tax-at-stake figure, an Excel workbook (index plus one sheet per supplier, or a single supplier's sheet) and ready-to-send email text in neutral wording. Items a reviewer accepted are left out.
 - **Append-only audit trail.** Uploads, matching runs, reviews, links, sign-off and re-open, deletions and report downloads are all logged with user, time and IP. A PostgreSQL rule rejects updates and deletes on the audit table.
 - **Multi-tenant role-based access control.** Every query is scoped to the tenant.
 

@@ -1,4 +1,4 @@
-# GST Reconciliation Assistant — Test Report (v2.3.0)
+# GST Reconciliation Assistant — Test Report (v2.4.0)
 
 **Date:** 2 December 2026 · **Environment:** Linux, Python 3.13 (CI: 3.12), Node.js 22, PostgreSQL 16, Docker Engine 29
 
@@ -15,9 +15,10 @@
 | `test_registration.py` — sign-up creates firm + Admin, duplicate email, validation, disabled switch, per-IP throttle, isolation, environment default | 7 | ✅ | ✅ |
 | `test_clients.py` — client CRUD, one session per client per month, archive/edit/delete rules and roles, tenant isolation, taxpayer-GSTIN detection, wrong-client GSTR-2B refused, client named in report | 8 | ✅ | ✅ |
 | `test_suggestions.py` — invoice-number normalisation (prefixes, FY tags, leading zeros, series letters), scoring (format difference, typo, amount difference, no-number evidence), never across suppliers / series / document types, credit notes, one-to-one assignment, endpoint, linking, reviewed rows excluded, viewer read-only, tenant scope | 22 | ✅ | ✅ |
+| `test_supplier_followup.py` — grouping into the three kinds, accepted items excluded, rejected kept, tax at stake and ordering, email text, workbook (index + per-supplier sheets, single supplier, unknown supplier 404), audit, viewer access, tenant isolation, empty session | 3 | ✅ | ✅ |
 | `test_api.py` — full end-to-end workflow | 1 | ✅ | ✅ |
 | `test_review_summary.py` — category preservation across reviews | 1 | ✅ | ✅ |
-| **Total** | **177** | **177 passed** | **177 passed** |
+| **Total** | **180** | **180 passed** | **180 passed** |
 
 Other checks:
 
@@ -25,6 +26,7 @@ Other checks:
 |---|---|
 | Repeated runs (stability) | ✅ passed ×3, no flaky tests |
 | Dev compose with custom `POSTGRES_HOST_PORT` / `POSTGRES_VOLUME_NAME`: Postgres healthy on the custom port, project-scoped container name | ✅ |
+| Browser: Reports page *Supplier follow-up*: 2 suppliers ordered by tax at stake, expandable detail and email text, *Copy email* to clipboard (accepted item excluded), *Download all* and single-supplier downloads with client-named files | ✅ no console errors |
 | Browser: near-miss data (format differences, typo, credit note) → 4 suggestions (3 high) → *Link all high-confidence* → match rate 20% → 80%, typo left for review → Dismiss persists across reload | ✅ no console errors |
 | Migration `0003` on existing data (PostgreSQL 16): one client per firm with sessions, all sessions attached, reversible, `alembic check` clean | ✅ |
 | Browser: sign-up → Clients (add, GSTIN validation) → New Session from a client → wrong client's GSTR-2B refused, correct one verified → Dashboard client filter → duplicate month blocked | ✅ no console errors |

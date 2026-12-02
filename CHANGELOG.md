@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.4.0 — 2026-12-02
+
+### Added
+- **Supplier follow-up statements**:
+  - `GET /api/reports/sessions/{id}/supplier-followups`
+  - `GET /api/reports/sessions/{id}/supplier-followups/download[?gstin=]`
+  - a *Supplier follow-up* section on the Reports page
+
+  Open items are grouped by supplier GSTIN into three kinds: *in our books, not in GSTR-2B*; *reported with different values*; *reported by you, not in our books*. Each supplier gets a tax-at-stake figure, item detail and ready-to-send email text (subject and body; neutral wording, naming the client's GSTIN and period). The Excel workbook has an index sheet plus one sheet per supplier (or one supplier's sheet only). Items a reviewer *accepted* are excluded; rejected and unreviewed items stay. Downloads are audited.
+
 ## 2.3.0 — 2026-12-02
 
 ### Added

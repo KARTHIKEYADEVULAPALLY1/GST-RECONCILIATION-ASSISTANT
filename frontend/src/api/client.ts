@@ -15,6 +15,7 @@ import type {
   UploadResponse,
   ValidationPreviewResponse,
   SuggestedMatchList,
+  SupplierFollowUpList,
 } from '../types';
 
 const BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -394,34 +395,44 @@ export const reviewApi = {
 };
 
 // Reports API
+/** Fetch a file with the bearer token (a plain <a href> cannot send it) and save it. */
+async function downloadFile(path: string, fallbackName: string): Promise<string> {
+  const res = await rawRequest(path, { method: 'GET' });
+  const blob = await res.blob();
+  const disposition = res.headers.get('Content-Disposition') || '';
+  const match = /filename="?([^"]+)"?/i.exec(disposition);
+  const filename = match?.[1] || fallbackName;
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
+}
+
 export const reportsApi = {
-  /**
-   * Downloads the workbook with the bearer token (a plain <a href> cannot send it) and
-   * hands it to the browser as a file. The report is generated fresh on every call.
-   */
-  download: async (sessionId: string, sections: ReportSection[]) => {
+  /** Reconciliation workbook, generated fresh on every call. */
+  download: (sessionId: string, sections: ReportSection[]) => {
     const params = new URLSearchParams();
     sections.forEach((s) => params.append('sections', s));
     const query = params.toString();
-    const res = await rawRequest(
+    return downloadFile(
       `/api/reports/sessions/${sessionId}/download${query ? `?${query}` : ''}`,
-      { method: 'GET' }
+      'GST_Reconciliation.xlsx'
     );
-    const blob = await res.blob();
-    const disposition = res.headers.get('Content-Disposition') || '';
-    const match = /filename="?([^"]+)"?/i.exec(disposition);
-    const filename = match?.[1] || 'GST_Reconciliation.xlsx';
-
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return filename;
   },
+  supplierFollowUps: (sessionId: string) =>
+    request<SupplierFollowUpList>(`/api/reports/sessions/${sessionId}/supplier-followups`),
+  /** Index + one sheet per supplier, or a single supplier's sheet when gstin is given. */
+  downloadSupplierFollowUps: (sessionId: string, gstin?: string) =>
+    downloadFile(
+      `/api/reports/sessions/${sessionId}/supplier-followups/download${gstin ? `?gstin=${encodeURIComponent(gstin)}` : ''}`,
+      'Supplier_Followup.xlsx'
+    ),
 };
 
 // Audit API

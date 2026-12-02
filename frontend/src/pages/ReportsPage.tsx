@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useSession, useSessionSummary } from '../hooks/useReconciliation';
 import { reportsApi } from '../api/client';
+import SupplierFollowUpSection from '../components/reports/SupplierFollowUpSection';
 import { useToast } from '../components/ui/Toast';
 import { formatCurrency, formatMonthName, formatNumber } from '../utils/format';
 import type { ReportSection as ReportSectionId } from '../types';
@@ -251,6 +252,9 @@ export default function ReportsPage() {
           </div>
         </div>
       </div>
+
+      {/* Per-supplier statements and email text */}
+      <SupplierFollowUpSection sessionId={sessionId} />
 
       {/* Exposure summary */}
       <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-xs space-y-4">
