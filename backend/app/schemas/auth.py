@@ -35,6 +35,22 @@ class TokenResponse(BaseModel):
     user: UserSummary
 
 
+class RegisterRequest(BaseModel):
+    """Sign-up payload: creates a new firm (tenant) and its first Admin user."""
+
+    firm_name: str = Field(min_length=2, max_length=255)
+    firm_gstin: str | None = Field(default=None, max_length=15)
+    full_name: str = Field(min_length=2, max_length=255)
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+
+
+class AuthOptions(BaseModel):
+    """Public settings the login screen needs before anyone is signed in."""
+
+    self_registration: bool
+
+
 class ChangePasswordRequest(BaseModel):
     """Payload to update current user password."""
 

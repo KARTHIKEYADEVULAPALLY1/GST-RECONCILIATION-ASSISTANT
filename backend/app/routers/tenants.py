@@ -38,11 +38,10 @@ async def create_tenant(
 ) -> TenantResponse:
     """Provision a new tenant organization.
 
-    Disabled unless ``ALLOW_TENANT_SELF_REGISTRATION=true``: an unauthenticated endpoint that
-    creates organisations should not be reachable on a production deployment. Operators
-    provision tenants with ``python scripts/seed.py`` instead.
+    Follows the same switch as sign-up (``settings.self_registration_enabled``). Prefer
+    ``POST /api/auth/register``, which also creates the firm's first Admin and signs them in.
     """
-    if not settings.ALLOW_TENANT_SELF_REGISTRATION:
+    if not settings.self_registration_enabled:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tenant self-registration is disabled on this server",

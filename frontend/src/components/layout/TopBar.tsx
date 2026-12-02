@@ -13,6 +13,8 @@ export default function TopBar() {
 
   if (path.startsWith('/dashboard')) {
     pageTitle = 'Reconciliation Dashboard';
+  } else if (path.startsWith('/team')) {
+    pageTitle = 'Team & Access';
   } else if (path.includes('/upload')) {
     const sessionMatch = path.match(/\/sessions\/([^/]+)/);
     const sessionId = sessionMatch ? sessionMatch[1] : '';

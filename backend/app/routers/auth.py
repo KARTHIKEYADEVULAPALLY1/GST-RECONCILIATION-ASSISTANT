@@ -21,15 +21,18 @@ from app.dependencies.auth import (
 )
 from app.models.audit import AuditAction
 from app.models.tenant import Tenant
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.schemas.auth import (
+    AuthOptions,
     ChangePasswordRequest,
     LoginRequest,
+    RegisterRequest,
     TokenResponse,
     UserSummary,
 )
 from app.services.audit_service import client_ip, write_audit_log
-from app.services.login_throttle import login_throttle
+from app.services.ingestion.normalizer import validate_gstin
+from app.services.login_throttle import login_throttle, signup_throttle
 
 router = APIRouter()
 
@@ -88,6 +91,10 @@ async def _authenticate(db: AsyncSession, request: Request, email: str, password
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is inactive")
 
     login_throttle.reset(ip, email)
+    return _issue_token(user)
+
+
+def _issue_token(user: User) -> TokenResponse:
     token = create_access_token(
         data={"sub": str(user.id), "tenant_id": str(user.tenant_id), "role": user.role.value},
         expires_delta=timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
@@ -144,6 +151,86 @@ async def json_login(
 ) -> TokenResponse:
     """JSON login, identical to /token."""
     return await _authenticate(db, request, payload.email, payload.password)
+
+
+@router.get("/options", response_model=AuthOptions, summary="Public login-screen options")
+async def auth_options() -> AuthOptions:
+    """Tells the login screen whether to offer "Create account"."""
+    return AuthOptions(self_registration=settings.self_registration_enabled)
+
+
+@router.post(
+    "/register",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a new firm and its first Admin (sign-up)",
+)
+async def register(
+    payload: RegisterRequest,
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> TokenResponse:
+    """Register a new firm (tenant) with the caller as its Admin, and sign them in.
+
+    Staff of an existing firm cannot self-join it; that firm's Admin adds them instead.
+    An email already used by any account cannot be registered again (sign in instead).
+    """
+    if not settings.self_registration_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sign-up is disabled on this server. Ask your firm's administrator for an account.",
+        )
+
+    ip = client_ip(request) or "unknown"
+    retry_after = signup_throttle.retry_after(ip, "signup")
+    if retry_after:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many sign-up attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    signup_throttle.record_failure(ip, "signup")  # counts every attempt
+
+    gstin = (payload.firm_gstin or "").strip().upper() or None
+    if gstin and not validate_gstin(gstin):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid firm GSTIN format")
+
+    email = payload.email.strip().lower()
+    existing = await db.execute(select(User.id).where(func.lower(User.email) == email).limit(1))
+    if existing.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists. Please sign in instead.",
+        )
+
+    tenant = Tenant(name=payload.firm_name.strip(), gstin=gstin, is_active=True)
+    db.add(tenant)
+    await db.flush()
+    user = User(
+        tenant_id=tenant.id,
+        email=email,
+        hashed_password=get_password_hash(payload.password),
+        full_name=payload.full_name.strip(),
+        role=UserRole.ADMIN,
+        is_active=True,
+    )
+    db.add(user)
+    await db.flush()
+
+    await write_audit_log(
+        db,
+        tenant_id=tenant.id,
+        user_id=user.id,
+        user_email=user.email,
+        action=AuditAction.USER_CREATED,
+        entity_type="User",
+        entity_id=user.id,
+        new_value={"email": user.email, "role": user.role.value, "via": "self_registration", "firm": tenant.name},
+        ip_address=ip,
+    )
+    await db.commit()
+    await db.refresh(user)
+    return _issue_token(user)
 
 
 @router.get("/me", response_model=UserSummary, summary="Retrieve authenticated user profile")

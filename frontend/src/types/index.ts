@@ -8,6 +8,19 @@ export interface User {
   tenant_id: string;
 }
 
+export interface TeamMember extends User {
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface Tenant {
+  id: string;
+  name: string;
+  gstin: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
 export interface AuthState {
   user: User | null;
   accessToken: string | null;

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -10,7 +11,10 @@ import {
   PlusCircle,
   ShieldCheck,
   User as UserIcon,
+  Users,
+  KeyRound,
 } from 'lucide-react';
+import ChangePasswordModal from './ChangePasswordModal';
 import { useAuthStore } from '../../store/authStore';
 import clsx from 'clsx';
 
@@ -18,6 +22,9 @@ export default function Sidebar() {
   const { user, logout } = useAuthStore();
   const location = useLocation();
   const navigate = useNavigate();
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const isAdmin = user?.role === 'admin';
+  const canEdit = user?.role === 'admin' || user?.role === 'reviewer';
 
   // Extract sessionId if currently in a session view
   const sessionMatch = location.pathname.match(/\/sessions\/([^/]+)/);
@@ -67,16 +74,33 @@ export default function Sidebar() {
               <span>Dashboard</span>
             </NavLink>
 
-            <button
-              type="button"
-              onClick={() => {
-                navigate('/dashboard?action=new');
-              }}
-              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors text-left"
-            >
-              <PlusCircle className="w-4 h-4 text-blue-400 shrink-0" />
-              <span>+ New Session</span>
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => {
+                  navigate('/dashboard?action=new');
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors text-left"
+              >
+                <PlusCircle className="w-4 h-4 text-blue-400 shrink-0" />
+                <span>+ New Session</span>
+              </button>
+            )}
+
+            {isAdmin && (
+              <NavLink
+                to="/team"
+                className={({ isActive }) =>
+                  clsx(
+                    'flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors',
+                    isActive ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  )
+                }
+              >
+                <Users className="w-4 h-4 shrink-0" />
+                <span>Team</span>
+              </NavLink>
+            )}
           </nav>
         </div>
 
@@ -177,10 +201,19 @@ export default function Sidebar() {
                 {user?.full_name || 'Tax Professional'}
               </p>
               <div className="flex items-center gap-1.5">
-                <span className="text-[10px] text-slate-400 truncate">{user?.email || 'user@gst.gov'}</span>
+                <span className="text-[10px] text-slate-400 truncate">{user?.email}</span>
               </div>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setShowPasswordModal(true)}
+            title="Change password"
+            aria-label="Change password"
+            className="p-1.5 text-slate-400 hover:text-blue-300 hover:bg-slate-700/50 rounded transition-colors"
+          >
+            <KeyRound className="w-4 h-4" />
+          </button>
           <button
             type="button"
             onClick={handleLogout}
@@ -191,6 +224,7 @@ export default function Sidebar() {
           </button>
         </div>
       </div>
+      {showPasswordModal && <ChangePasswordModal onClose={() => setShowPasswordModal(false)} />}
     </aside>
   );
 }

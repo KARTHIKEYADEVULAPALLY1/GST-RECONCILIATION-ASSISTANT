@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.1.0 — 2026-12-02
+
+### Added
+- **Create account** on the login page: registers a new firm with the caller as its Admin and signs them in (`POST /api/auth/register`). Duplicate emails are refused, attempts are throttled per IP, and it is on by default in development and off in production (`ALLOW_TENANT_SELF_REGISTRATION`).
+- **Team** page for Admins: add members with a temporary password and role, change roles, deactivate or reactivate.
+- **Change password** dialog for every user (key icon in the sidebar).
+- Show/hide (eye) toggle on every password field.
+- `GET /api/auth/options`, which tells the login screen whether sign-up is available.
+
+### Changed
+- Removed demo emails and passwords from the login page (the optional seed script still creates demo users for local testing).
+- Login errors read as plain messages (no `[HTTP 401]` prefix). "+ New Session" is hidden from Viewers in the sidebar.
+
 ## 2.0.1 — 2026-12-02
 
 ### Added
