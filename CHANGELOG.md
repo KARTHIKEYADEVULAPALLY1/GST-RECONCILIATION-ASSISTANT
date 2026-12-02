@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.2.0 — 2026-12-02
+
+### Added
+- **Clients per firm.** New Clients page and `/api/clients`: add, rename, set the GSTIN, archive and restore, and delete clients that have no sessions. Each reconciliation session now belongs to a client, and the rule is one session per client per month (previously one per firm per month).
+- A GSTR-2B portal file whose stated taxpayer GSTIN differs from the client's is refused. Uploads show whether the GSTIN was verified or couldn't be confirmed.
+- Dashboard: client picker in New Session (the title is filled in automatically), filter by client, and the client shown on every session. The Upload, Review and Reports pages show the client and GSTIN.
+- Excel report: the client is named in the Summary sheet and the file name.
+- Audit actions `client_created` and `client_updated`. The demo seed adds two demo clients (development only).
+
+### Changed
+- Migration `0003`: existing sessions are attached to one client per firm, created from the firm's name and GSTIN, so no data is lost.
+- The New Session year list runs from 2017 (GST start) to next year, instead of a fixed 2024–2027.
+
+### Fixed
+- Session row locks on PostgreSQL work with the joined client (inner join; lock only the session row).
+
 ## 2.1.1 — 2026-12-02
 
 ### Fixed (local Docker setup)

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   PlusCircle,
   Search,
@@ -13,8 +13,9 @@ import {
   FolderOpen,
   Calendar,
   X,
+  Briefcase,
 } from 'lucide-react';
-import { useSessionsList, useCreateSession } from '../hooks/useReconciliation';
+import { useSessionsList, useCreateSession, useClients } from '../hooks/useReconciliation';
 import { usePermissions } from '../hooks/usePermissions';
 import { SessionStatusBadge } from '../components/ui/Badge';
 import { formatNumber, formatMonthName, formatDate } from '../utils/format';
@@ -25,17 +26,35 @@ export default function DashboardPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [isModalOpen, setIsModalOpen] = useState(searchParams.get('action') === 'new');
   const [searchTerm, setSearchTerm] = useState('');
+  const clientFilter = searchParams.get('client') || '';
 
   // Form states for new session modal
   const currentDate = new Date();
+  // GST began in July 2017; offer every year from then to next year.
+  const yearOptions = Array.from({ length: currentDate.getFullYear() + 1 - 2017 + 1 }, (_, i) => 2017 + i).reverse();
   const [sessionName, setSessionName] = useState('');
+  const [clientId, setClientId] = useState<string>(clientFilter);
   const [periodMonth, setPeriodMonth] = useState<number>(currentDate.getMonth() + 1);
   const [periodYear, setPeriodYear] = useState<number>(currentDate.getFullYear());
 
   // 1. Ensure the `sessions` state variable is always initialized as an empty array
   const [sessions, setSessions] = useState<ReconciliationSession[]>([]);
 
-  const { data: rawSessionsData, isLoading } = useSessionsList(1, 100);
+  const { data: rawSessionsData, isLoading } = useSessionsList(1, 100, clientFilter || undefined);
+  const { data: clients = [] } = useClients();
+  const selectedClient = clients.find((c) => c.id === clientId);
+  const filterClientName = clients.find((c) => c.id === clientFilter)?.name;
+
+  // With a single client there is nothing to choose.
+  useEffect(() => {
+    if (!clientId && clients.length === 1) setClientId(clients[0].id);
+  }, [clientId, clients]);
+
+  const setClientFilter = (id: string) => {
+    if (id) searchParams.set('client', id);
+    else searchParams.delete('client');
+    setSearchParams(searchParams);
+  };
   const createSessionMutation = useCreateSession();
   const { canEdit } = usePermissions();
 
@@ -57,7 +76,9 @@ export default function DashboardPage() {
 
   const handleOpenModal = () => {
     setIsModalOpen(true);
-    setSearchParams({ action: 'new' });
+    if (clientFilter) setClientId(clientFilter);
+    searchParams.set('action', 'new');
+    setSearchParams(searchParams);
   };
 
   const handleCloseModal = () => {
@@ -68,11 +89,15 @@ export default function DashboardPage() {
 
   const handleCreateSession = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sessionName.trim()) return;
+    if (!clientId) return;
+    const name =
+      sessionName.trim() ||
+      `${selectedClient?.name ?? 'Client'} – ${formatMonthName(periodMonth)} ${periodYear}`;
 
     try {
       const newSession = await createSessionMutation.mutateAsync({
-        name: sessionName.trim(),
+        client_id: clientId,
+        name,
         period_month: periodMonth,
         period_year: periodYear,
       });
@@ -105,6 +130,8 @@ export default function DashboardPage() {
         const q = searchTerm.toLowerCase();
         return (
           (s.name || '').toLowerCase().includes(q) ||
+          (s.client_name || '').toLowerCase().includes(q) ||
+          (s.client_gstin || '').toLowerCase().includes(q) ||
           formatMonthName(s.period_month).toLowerCase().includes(q) ||
           (s.period_year ? s.period_year.toString().includes(q) : false)
         );
@@ -171,7 +198,18 @@ export default function DashboardPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <select
+              aria-label="Filter by client"
+              value={clientFilter}
+              onChange={(e) => setClientFilter(e.target.value)}
+              className="px-3 py-1.5 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 max-w-[14rem]"
+            >
+              <option value="">All clients</option>
+              {clients.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
             <div className="relative">
               <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -201,7 +239,7 @@ export default function DashboardPage() {
           <table className="min-w-full divide-y divide-gray-200 text-left text-sm">
             <thead className="bg-gray-50 text-xs font-semibold uppercase tracking-wider text-gray-500 select-none">
               <tr>
-                <th className="px-5 py-3">Session Name</th>
+                <th className="px-5 py-3">Client / Session</th>
                 <th className="px-5 py-3">Period</th>
                 <th className="px-5 py-3">Status</th>
                 <th className="px-5 py-3 text-center">PR Records</th>
@@ -227,19 +265,33 @@ export default function DashboardPage() {
                 <tr>
                   <td colSpan={7} className="px-5 py-12 text-center text-gray-500">
                     <FolderOpen className="w-8 h-8 mx-auto text-gray-300 stroke-1 mb-2" />
-                    <p className="text-sm font-medium text-gray-700">No reconciliation sessions found</p>
+                    <p className="text-sm font-medium text-gray-700">
+                      {filterClientName ? `No sessions for ${filterClientName} yet` : 'No reconciliation sessions found'}
+                    </p>
                     <p className="text-xs text-gray-400 mt-1">
-                      Click "+ New Session" above to start your first GST reconciliation cycle.
+                      {clients.length === 0 ? (
+                        <>Start by adding a client on the <Link to="/clients" className="text-blue-600 hover:underline">Clients</Link> page.</>
+                      ) : (
+                        'Click "New Session" above to start a GST reconciliation.'
+                      )}
                     </p>
                   </td>
                 </tr>
               ) : (
                 filteredSessions.map((session: ReconciliationSession) => (
                   <tr key={session.id} className="hover:bg-gray-50 transition-colors">
-                    <td className="px-5 py-4">
-                      <div className="font-semibold text-gray-900">{session.name}</div>
-                      <div className="text-[11px] font-mono text-gray-400">
-                        ID: REC-{session.id.slice(0, 8).toUpperCase()}
+                    <td className="px-5 py-4 min-w-[14rem]">
+                      <button
+                        type="button"
+                        onClick={() => setClientFilter(session.client_id)}
+                        className="text-left font-semibold text-gray-900 hover:text-blue-700"
+                        title="Show only this client's sessions"
+                      >
+                        {session.client_name}
+                      </button>
+                      <div className="text-[11px] font-mono text-gray-400">{session.client_gstin || 'GSTIN not set'}</div>
+                      <div className="text-xs text-gray-600 mt-0.5" title={`REC-${session.id.slice(0, 8).toUpperCase()}`}>
+                        {session.name}
                       </div>
                     </td>
 
@@ -343,13 +395,43 @@ export default function DashboardPage() {
 
             <form onSubmit={handleCreateSession} className="p-6 space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
-                  Session Title
+                <label htmlFor="ns-client" className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
+                  Client
+                </label>
+                {clients.length === 0 ? (
+                  <p className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg p-3 flex items-center gap-2">
+                    <Briefcase className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span>
+                      No clients yet.{' '}
+                      <Link to="/clients" className="text-blue-600 font-semibold hover:underline">Add a client</Link> first.
+                    </span>
+                  </p>
+                ) : (
+                  <select
+                    id="ns-client"
+                    required
+                    value={clientId}
+                    onChange={(e) => setClientId(e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  >
+                    <option value="" disabled>Select a client…</option>
+                    {clients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}{c.gstin ? ` — ${c.gstin}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div>
+                <label htmlFor="ns-name" className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
+                  Session Title <span className="normal-case font-normal text-gray-400">(optional)</span>
                 </label>
                 <input
+                  id="ns-name"
                   type="text"
-                  required
-                  placeholder="e.g. October 2025 Reconciliation"
+                  placeholder={`${selectedClient?.name ?? 'Client'} – ${formatMonthName(periodMonth)} ${periodYear}`}
                   value={sessionName}
                   onChange={(e) => setSessionName(e.target.value)}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
@@ -383,7 +465,7 @@ export default function DashboardPage() {
                     onChange={(e) => setPeriodYear(Number(e.target.value))}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                   >
-                    {[2024, 2025, 2026, 2027].map((yr) => (
+                    {yearOptions.map((yr) => (
                       <option key={yr} value={yr}>
                         {yr}
                       </option>
@@ -402,7 +484,7 @@ export default function DashboardPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={createSessionMutation.isPending || !sessionName.trim()}
+                  disabled={createSessionMutation.isPending || !clientId}
                   className="px-4 py-2 bg-blue-600 text-white rounded-lg text-xs font-semibold hover:bg-blue-700 disabled:opacity-50 transition-colors shadow-xs"
                 >
                   {createSessionMutation.isPending ? 'Creating...' : 'Create Session'}

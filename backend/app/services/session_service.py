@@ -32,7 +32,7 @@ async def get_session_or_404(
         ReconciliationSession.tenant_id == tenant_id,
     )
     if for_update and db.bind is not None and db.bind.dialect.name == "postgresql":
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update(of=ReconciliationSession)  # lock the session row only
     session = (await db.execute(stmt)).scalar_one_or_none()
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reconciliation session not found")

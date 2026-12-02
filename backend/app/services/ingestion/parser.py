@@ -95,6 +95,8 @@ class ParseResult:
     sheets_used: list[str] = field(default_factory=list)
     skipped_rows: int = 0
     notices: list[str] = field(default_factory=list)
+    # Taxpayer (recipient) GSTIN stated in a GSTR-2B portal export, when present.
+    recipient_gstin: Optional[str] = None
 
     @property
     def rejected_row_count(self) -> int:
@@ -358,6 +360,32 @@ def _load_sheets(file_bytes: bytes, filename: str) -> dict[str, list[list[Any]]]
     )
 
 
+_RECIPIENT_LABELS = frozenset({
+    "gstin", "gstin of the taxpayer", "gstin of taxpayer", "taxpayer gstin", "recipient gstin",
+    "gstin of the recipient", "your gstin",
+})
+
+
+def detect_recipient_gstin(sheets: dict[str, list[list[Any]]]) -> Optional[str]:
+    """Find the taxpayer's own GSTIN in a GSTR-2B export ("GSTIN" label followed by a value).
+
+    Only label/value pairs are considered, so data rows (which start with a supplier GSTIN)
+    and the data header ("GSTIN of supplier") never match. Returns None when not stated.
+    """
+    for rows in sheets.values():
+        for row in rows[:HEADER_SCAN_ROWS]:
+            cells = list(row)
+            for idx, cell in enumerate(cells):
+                if _clean_header(cell) in _RECIPIENT_LABELS:
+                    for value in cells[idx + 1:]:
+                        text = _cell_text(value).upper().replace(" ", "")
+                        if text:
+                            if validate_gstin(text):
+                                return text
+                            break
+    return None
+
+
 def _sheet_key(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip().lower())
 
@@ -536,6 +564,7 @@ def _parse_file(file_bytes: bytes, filename: str, *, gstr2b: bool) -> ParseResul
         raise EmptyFileError(f"File '{filename}' contains no data rows")
 
     return ParseResult(
+        recipient_gstin=detect_recipient_gstin(sheets) if gstr2b else None,
         records=records,
         errors=errors,
         total_rows=total,

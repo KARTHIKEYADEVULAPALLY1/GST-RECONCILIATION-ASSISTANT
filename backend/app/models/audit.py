@@ -38,6 +38,8 @@ class AuditAction(str, enum.Enum):
     SESSION_REOPENED = "session_reopened"
     SESSION_DELETED = "session_deleted"
     MATCH_REVIEW_RESET = "match_review_reset"
+    CLIENT_CREATED = "client_created"
+    CLIENT_UPDATED = "client_updated"
 
 
 class AuditLog(UUIDPrimaryKeyMixin, Base):

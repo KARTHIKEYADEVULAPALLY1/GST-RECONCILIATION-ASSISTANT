@@ -7,6 +7,7 @@ stale data after reviews and grew without bound).
 
 import asyncio
 from datetime import datetime, timezone
+import re
 from io import BytesIO
 from typing import Annotated, Optional
 from uuid import UUID
@@ -73,6 +74,7 @@ async def _build_report(session: ReconciliationSession, user: User, db: AsyncSes
                              (r["pr_record"] or r["gstr2b_record"] or {}).get("supplier_gstin") or ""))
 
     meta = {
+        "client": f"{session.client_name} ({session.client_gstin})" if session.client_gstin else session.client_name,
         "status": session.status.value.replace("_", " ").title(),
         "tolerance": session.match_tolerance,
         "generated_by": user.email,
@@ -143,7 +145,11 @@ async def download_report(
     )
     await db.commit()
 
-    filename = f"GST_Reconciliation_{session.period_year}_{session.period_month:02d}.xlsx"
+    client_slug = re.sub(r"[^A-Za-z0-9]+", "_", session.client_name or "").strip("_")[:40]
+    filename = (
+        f"GST_Reconciliation_{client_slug + '_' if client_slug else ''}"
+        f"{session.period_year}_{session.period_month:02d}.xlsx"
+    )
     return StreamingResponse(
         BytesIO(report_bytes),
         media_type=XLSX_MEDIA_TYPE,

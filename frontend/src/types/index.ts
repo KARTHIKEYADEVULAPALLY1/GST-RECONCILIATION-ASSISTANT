@@ -48,8 +48,21 @@ export type MatchStatus =
   | 'rejected_by_reviewer'
   | 'matched_with_tolerance';
 
+export interface Client {
+  id: string;
+  name: string;
+  gstin: string | null;
+  is_active: boolean;
+  created_at: string;
+  session_count: number;
+  latest_period: string | null;
+}
+
 export interface ReconciliationSession {
   id: string;
+  client_id: string;
+  client_name: string | null;
+  client_gstin: string | null;
   period_month: number;
   period_year: number;
   name: string;

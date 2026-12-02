@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { sessionsApi, reviewApi } from '../api/client';
+import { sessionsApi, reviewApi, clientsApi } from '../api/client';
 import { useToast } from '../components/ui/Toast';
 
 // Query Keys
@@ -12,11 +12,24 @@ export const reconciliationKeys = {
     [...reconciliationKeys.all, 'results', id, { page, pageSize, statusFilter, search }] as const,
 };
 
-// Fetch list of reconciliation sessions
-export function useSessionsList(page = 1, pageSize = 20) {
+// Fetch list of reconciliation sessions (optionally for one client)
+export function useSessionsList(page = 1, pageSize = 20, clientId?: string) {
   return useQuery({
-    queryKey: [...reconciliationKeys.sessions(), page, pageSize],
-    queryFn: () => sessionsApi.list(page, pageSize),
+    queryKey: [...reconciliationKeys.sessions(), page, pageSize, clientId ?? 'all'],
+    queryFn: () => sessionsApi.list(page, pageSize, clientId),
+  });
+}
+
+// The firm's clients
+export const clientKeys = {
+  all: ['clients'] as const,
+  list: (includeInactive: boolean) => ['clients', { includeInactive }] as const,
+};
+
+export function useClients(includeInactive = false) {
+  return useQuery({
+    queryKey: clientKeys.list(includeInactive),
+    queryFn: () => clientsApi.list({ includeInactive }),
   });
 }
 
@@ -59,11 +72,12 @@ export function useCreateSession() {
   const { success, error } = useToast();
 
   return useMutation({
-    mutationFn: (data: { period_month: number; period_year: number; name: string }) =>
+    mutationFn: (data: { client_id: string; period_month: number; period_year: number; name: string }) =>
       sessionsApi.create(data),
     onSuccess: () => {
       success('Reconciliation session created successfully', 'Session Created');
       queryClient.invalidateQueries({ queryKey: reconciliationKeys.sessions() });
+      queryClient.invalidateQueries({ queryKey: clientKeys.all });
     },
     onError: (err: Error) => {
       error(err.message || 'Failed to create reconciliation session', 'Error');

@@ -4,6 +4,7 @@ import type {
   UserRole,
   Tenant,
   TeamMember,
+  Client,
   ReconciliationSession,
   MatchResult,
   SessionSummary,
@@ -282,6 +283,22 @@ export const authApi = {
     }),
 };
 
+// The firm's clients
+export const clientsApi = {
+  list: (opts: { search?: string; includeInactive?: boolean } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.search?.trim()) params.append('search', opts.search.trim());
+    if (opts.includeInactive) params.append('include_inactive', 'true');
+    const q = params.toString();
+    return request<Client[]>(`/api/clients${q ? `?${q}` : ''}`);
+  },
+  create: (data: { name: string; gstin?: string | null }) =>
+    request<Client>('/api/clients', { method: 'POST', body: JSON.stringify(data) }),
+  update: (id: string, data: { name?: string; gstin?: string | null; is_active?: boolean }) =>
+    request<Client>(`/api/clients/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  remove: (id: string) => request<void>(`/api/clients/${id}`, { method: 'DELETE' }),
+};
+
 // Firm (tenant) & team management
 export const teamApi = {
   firm: () => request<Tenant>('/api/tenants/me'),
@@ -294,9 +311,11 @@ export const teamApi = {
 
 // Sessions API
 export const sessionsApi = {
-  list: (page = 1, pageSize = 20) =>
-    request<PaginatedSessions>(`/api/reconciliations/sessions?page=${page}&page_size=${pageSize}`),
-  create: (data: { period_month: number; period_year: number; name: string }) =>
+  list: (page = 1, pageSize = 20, clientId?: string) =>
+    request<PaginatedSessions>(
+      `/api/reconciliations/sessions?page=${page}&page_size=${pageSize}${clientId ? `&client_id=${clientId}` : ''}`
+    ),
+  create: (data: { client_id: string; period_month: number; period_year: number; name: string }) =>
     request<ReconciliationSession>('/api/reconciliations/sessions', {
       method: 'POST',
       body: JSON.stringify(data),
