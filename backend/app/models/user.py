@@ -48,6 +48,12 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Tokens issued before this moment are rejected (password change / reset logs out other devices).
     password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When the account was last deactivated (cleared on reactivation). The firm's
+    # user_retention_months is counted from here.
+    deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Name and email replaced, password unusable. Kept (not deleted) because sessions, reviews
+    # and sign-offs refer to the user id. An anonymised account can't be reactivated.
+    anonymised_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "email", name="uq_user_tenant_email"),

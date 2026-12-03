@@ -37,7 +37,10 @@ export default function TeamPage() {
   const { data: firm } = useQuery({ queryKey: ['team', 'firm'], queryFn: teamApi.firm, enabled: isAdmin });
   const { data: members = [], isLoading } = useQuery({ queryKey: ['team', 'members'], queryFn: teamApi.list, enabled: isAdmin });
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['team', 'members'] });
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['team', 'members'] });
+    queryClient.invalidateQueries({ queryKey: ['retention'] });  // former-users list
+  };
 
   const createMutation = useMutation({
     mutationFn: () => teamApi.create({ email: email.trim(), full_name: fullName.trim(), role, password }),
@@ -153,6 +156,7 @@ export default function TeamPage() {
               <tbody className="divide-y divide-gray-100">
                 {members.map((m) => {
                   const isMe = m.id === me?.id;
+                  const removed = !!m.anonymised_at;
                   return (
                     <tr key={m.id} className={clsx(!m.is_active && 'opacity-60')}>
                       <td className="px-6 py-3 font-medium text-gray-900">
@@ -164,8 +168,8 @@ export default function TeamPage() {
                         <select
                           aria-label={`Role for ${m.email}`}
                           value={m.role}
-                          disabled={isMe || updateMutation.isPending}
-                          title={isMe ? 'You cannot change your own role' : ''}
+                          disabled={isMe || removed || updateMutation.isPending}
+                          title={isMe ? 'You cannot change your own role' : removed ? "This former user's details have been removed" : ''}
                           onChange={(e) => updateMutation.mutate({ id: m.id, role: e.target.value as UserRole })}
                           className="text-xs border border-gray-300 rounded-md px-2 py-1 disabled:bg-gray-50"
                         >
@@ -178,6 +182,10 @@ export default function TeamPage() {
                         {isMe ? (
                           <span className="text-xs text-green-700 inline-flex items-center gap-1">
                             <ShieldCheck className="w-3.5 h-3.5" /> Active
+                          </span>
+                        ) : removed ? (
+                          <span className="text-xs text-gray-500" title={`Details removed on ${formatDate(m.anonymised_at!)}`}>
+                            Details removed
                           </span>
                         ) : (
                           <button

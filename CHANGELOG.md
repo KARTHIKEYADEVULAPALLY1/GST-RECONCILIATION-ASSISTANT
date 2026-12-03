@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.8.0 — 2026-12-03
+
+### Added
+- **Former users' details are removed after a retention period.** Deactivating an account records the date (`users.deactivated_at`; reactivating clears it). After the firm's `user_retention_months` (default 24, Admin setting under *Former users* on the Data retention page, `PATCH /api/retention/settings`), the account is anonymised:
+  - name and email are replaced ("Former user", `former-user-…@anonymised.invalid`);
+  - the password stops working, and the person's email-link records are deleted;
+  - the account row stays, because sessions, reviews, holds and sign-offs refer to its id, and it can't be reactivated or edited (409).
+- **Admins can remove a former user's details at any time** (`POST /api/retention/users/{id}/anonymise`, reason required), for example on an erasure request. Only deactivated accounts in the same firm; one `user_anonymised` audit entry each, which doesn't copy the name or email again.
+- **The daily job** (`scripts/retention_job.py`) also:
+  - deletes password-reset and email-confirmation link records 30 days after use or expiry (`AUTH_TOKEN_KEEP_DAYS`), for every firm;
+  - removes the details of former users past retention, for firms that turned on automatic deletion. The dry run lists who would be affected.
+- The Team page shows anonymised accounts as "Former user" with no role or status controls.
+- Migration `0008`: `users.deactivated_at`, `users.anonymised_at`, `tenants.user_retention_months`. Accounts already deactivated get the migration time as their deactivation date, so their period starts at the upgrade.
+
+### Fixed
+- The Data retention page said "1 years" for a 12-month period.
+- `docs/DEPLOYMENT.md`: the sentence on turning on automatic deletion had been joined onto the due-dates paragraph.
+
 ## 2.7.1 — 2026-12-03
 
 ### Changed

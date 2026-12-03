@@ -1,4 +1,5 @@
-"""Data retention (Admin only): retention periods, legal holds and deletion of expired sessions."""
+"""Data retention (Admin only): retention periods, legal holds, deletion of expired sessions and
+removal of former users' details."""
 
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated
@@ -8,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import get_db
 from app.dependencies.auth import require_admin
 from app.models.audit import AuditAction
@@ -18,6 +20,8 @@ from app.models.tenant import Tenant
 from app.models.user import User
 from app.routers.clients import get_client_or_404
 from app.schemas.retention import (
+    AnonymiseUserRequest,
+    FormerUserItem,
     ClientRetentionUpdate,
     DeleteSessionsRequest,
     DeletionResult,
@@ -43,6 +47,7 @@ from app.services.retention import (
     statutory_due_date,
 )
 from app.services.session_service import get_session_or_404
+from app.services.user_retention import FormerUser, UserRetentionError, anonymise_user, former_users
 
 router = APIRouter()
 
@@ -105,7 +110,16 @@ async def retention_overview(
             for c in clients
         ],
         due_dates=await _due_dates(db, current_user.tenant_id),
+        user_retention_months=tenant.user_retention_months,
+        auth_link_keep_days=settings.AUTH_TOKEN_KEEP_DAYS,
+        former_users=[_former(f) for f in await former_users(db, tenant.id, tenant.user_retention_months, today)],
     )
+
+
+def _former(f: FormerUser) -> FormerUserItem:
+    u = f.user
+    return FormerUserItem(user_id=u.id, full_name=u.full_name, email=u.email, role=u.role.value,
+                          deactivated_on=f.deactivated_on, remove_after=f.remove_after, due=f.due, basis=f.basis)
 
 
 async def _due_dates(db: AsyncSession, tenant_id: UUID) -> list[DueDateItem]:
@@ -178,7 +192,7 @@ async def set_due_date(
     return items[0]
 
 
-@router.patch("/settings", response_model=RetentionOverview, summary="Turn automatic deletion on or off")
+@router.patch("/settings", response_model=RetentionOverview, summary="Automatic deletion and former-user retention")
 async def update_settings(
     payload: RetentionSettingsUpdate,
     current_user: Annotated[User, Depends(require_admin)],
@@ -186,14 +200,17 @@ async def update_settings(
     request: Request,
 ) -> RetentionOverview:
     tenant = await _tenant(db, current_user.tenant_id)
-    if tenant.auto_delete_expired != payload.auto_delete_expired:
-        old = tenant.auto_delete_expired
-        tenant.auto_delete_expired = payload.auto_delete_expired
+    old, new = {}, {}
+    for name in ("auto_delete_expired", "user_retention_months"):
+        value = getattr(payload, name)
+        if value is not None and value != getattr(tenant, name):
+            old[name], new[name] = getattr(tenant, name), value
+            setattr(tenant, name, value)
+    if new:
         await write_audit_log(
             db, tenant_id=current_user.tenant_id, user_id=current_user.id, user_email=current_user.email,
             action=AuditAction.RETENTION_UPDATED, entity_type="Tenant", entity_id=tenant.id,
-            old_value={"auto_delete_expired": old}, new_value={"auto_delete_expired": tenant.auto_delete_expired},
-            ip_address=client_ip(request),
+            old_value=old, new_value=new, ip_address=client_ip(request),
         )
         await db.commit()
     return await retention_overview(current_user, db)
@@ -326,3 +343,31 @@ async def delete_sessions(
         sessions=summary.sessions, pr_records=summary.pr_records, gstr2b_records=summary.gstr2b_records,
         match_results=summary.match_results, records=summary.records,
     )
+
+
+@router.post("/users/{user_id}/anonymise", response_model=RetentionOverview, summary="Remove a former user's details")
+async def anonymise_former_user(
+    user_id: UUID,
+    payload: AnonymiseUserRequest,
+    current_user: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    request: Request,
+) -> RetentionOverview:
+    """Replace a deactivated user's name and email, make the password unusable and delete their
+    email-link records, now (e.g. for an erasure request) or once the retention period ended.
+    The account row and the audit log stay."""
+    user = (
+        await db.execute(select(User).where(User.id == user_id, User.tenant_id == current_user.tenant_id))
+    ).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    tenant = await _tenant(db, current_user.tenant_id)
+    try:
+        await anonymise_user(
+            db, user, actor_id=current_user.id, actor_email=current_user.email, reason=payload.reason,
+            mode="manual", ip_address=client_ip(request), retention_months=tenant.user_retention_months,
+        )
+    except UserRetentionError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    await db.commit()
+    return await retention_overview(current_user, db)

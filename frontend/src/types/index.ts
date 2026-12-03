@@ -13,6 +13,9 @@ export interface User {
 export interface TeamMember extends User {
   is_active: boolean;
   created_at: string;
+  deactivated_at?: string | null;
+  /** Set once a former user's name and email have been removed; the account can't be changed. */
+  anonymised_at?: string | null;
 }
 
 export interface Tenant {
@@ -108,6 +111,20 @@ export interface RetentionOverview {
   held: RetentionSessionItem[];
   clients: RetentionClient[];
   due_dates: DueDateItem[];
+  user_retention_months: number;
+  auth_link_keep_days: number;
+  former_users: FormerUserItem[];
+}
+
+export interface FormerUserItem {
+  user_id: string;
+  full_name: string;
+  email: string;
+  role: UserRole;
+  deactivated_on: string;
+  remove_after: string;
+  due: boolean;
+  basis: string;
 }
 
 export interface DueDateItem {

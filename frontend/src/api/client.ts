@@ -341,6 +341,10 @@ export const retentionApi = {
     request<RetentionSessionItem>(`/api/retention/sessions/${sessionId}/hold`, { method: 'POST', body: JSON.stringify({ reason }) }),
   release: (sessionId: string, disposalDate: string) =>
     request<RetentionSessionItem>(`/api/retention/sessions/${sessionId}/release`, { method: 'POST', body: JSON.stringify({ disposal_date: disposalDate }) }),
+  setUserRetention: (months: number) =>
+    request<RetentionOverview>('/api/retention/settings', { method: 'PATCH', body: JSON.stringify({ user_retention_months: months }) }),
+  anonymiseUser: (userId: string, reason: string) =>
+    request<RetentionOverview>(`/api/retention/users/${userId}/anonymise`, { method: 'POST', body: JSON.stringify({ reason }) }),
   setDueDate: (fyStart: number, dueDate: string) =>
     request<DueDateItem>(`/api/retention/due-dates/${fyStart}`, { method: 'PUT', body: JSON.stringify({ due_date: dueDate }) }),
   remove: (sessionIds: string[], reason: string) =>

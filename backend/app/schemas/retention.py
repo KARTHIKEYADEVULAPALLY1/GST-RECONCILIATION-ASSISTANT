@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 from app.services.retention import MAX_RETENTION_MONTHS, MIN_RETENTION_MONTHS
+from app.services.user_retention import MAX_USER_RETENTION_MONTHS, MIN_USER_RETENTION_MONTHS
 
 
 def _required_text(value: str) -> str:
@@ -68,6 +69,17 @@ class ReleaseHoldRequest(BaseModel):
     disposal_date: date = Field(description="Date the proceeding was finally disposed of")
 
 
+class FormerUserItem(BaseModel):
+    user_id: UUID
+    full_name: str
+    email: str
+    role: str
+    deactivated_on: date
+    remove_after: date
+    due: bool
+    basis: str
+
+
 class RetentionOverview(BaseModel):
     today: date
     warning_days: int
@@ -78,10 +90,22 @@ class RetentionOverview(BaseModel):
     held: list[RetentionSessionItem]
     clients: list[RetentionClient]
     due_dates: list[DueDateItem]
+    user_retention_months: int
+    auth_link_keep_days: int
+    former_users: list[FormerUserItem]
 
 
 class RetentionSettingsUpdate(BaseModel):
-    auto_delete_expired: bool
+    """Change one or both firm-level settings; omitted fields stay as they are."""
+
+    auto_delete_expired: bool | None = None
+    user_retention_months: int | None = Field(default=None, ge=MIN_USER_RETENTION_MONTHS, le=MAX_USER_RETENTION_MONTHS)
+
+
+class AnonymiseUserRequest(BaseModel):
+    reason: str = Field(max_length=500)
+
+    _reason = field_validator("reason")(classmethod(lambda cls, v: _required_text(v)))
 
 
 class ClientRetentionUpdate(BaseModel):
