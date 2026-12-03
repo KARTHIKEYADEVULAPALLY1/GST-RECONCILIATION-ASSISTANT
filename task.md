@@ -159,3 +159,10 @@
 - [x] Daily `pg_dump` backups with 14-day retention and tested restore; Caddy HTTPS add-on; optional Sentry
 - [x] nginx client-IP fix (no spoofed `X-Forwarded-For`)
 - [x] `docs/DEPLOYMENT.md`, `docs/PRIVACY.md` template; migration 0005; 205 tests on SQLite and PostgreSQL 16; browser test
+
+## Phase 13: Data retention and legal hold (v2.7.0)
+- [x] Per-client retention months (default 72), expiry from the end of the tax period, firm-level auto-delete setting (off by default)
+- [x] Legal hold with reason (never deleted), Data retention page with 90-day warning, all-or-nothing deletion with confirmation and reason
+- [x] Daily job (`scripts/retention_job.py`, `retention` service) with dry run; one audit entry per change / hold / release / deletion
+- [x] Fix: session delete on PostgreSQL blocked by the audit foreign key; 422 for custom validation errors
+- [x] Migration 0006; 221 tests on SQLite and PostgreSQL 16 (with production audit rules); browser test

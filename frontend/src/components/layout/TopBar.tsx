@@ -17,6 +17,8 @@ export default function TopBar() {
     pageTitle = 'Clients';
   } else if (path.startsWith('/team')) {
     pageTitle = 'Team & Access';
+  } else if (path.startsWith('/retention')) {
+    pageTitle = 'Data Retention';
   } else if (path.includes('/ims')) {
     pageTitle = 'IMS Action List';
   } else if (path.includes('/upload')) {

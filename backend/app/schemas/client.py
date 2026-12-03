@@ -44,5 +44,6 @@ class ClientResponse(BaseModel):
     gstin: str | None
     is_active: bool
     created_at: datetime
+    retention_months: int = 72
     session_count: int = 0
     latest_period: str | None = None  # "MM/YYYY" of the most recent session

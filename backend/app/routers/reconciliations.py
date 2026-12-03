@@ -191,6 +191,11 @@ async def delete_session(
 ):
     """Delete a session that has not been matched yet (Admin only). The deletion is audited."""
     session = await get_session_or_404(db, session_id, current_user.tenant_id)
+    if session.legal_hold:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This session is on legal hold and can't be deleted. Release the hold first (Data retention).",
+        )
     if session.status not in (SessionStatus.DRAFT, SessionStatus.FILES_UPLOADED):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

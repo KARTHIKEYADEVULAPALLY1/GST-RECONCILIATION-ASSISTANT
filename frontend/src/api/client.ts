@@ -19,6 +19,10 @@ import type {
   ImsActionList,
   ImsAction,
   ImsItem,
+  RetentionOverview,
+  RetentionClient,
+  RetentionSessionItem,
+  DeletionResult,
 } from '../types';
 
 const BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -323,6 +327,21 @@ export const teamApi = {
     request<TeamMember>('/api/tenants/me/users', { method: 'POST', body: JSON.stringify(data) }),
   update: (userId: string, data: { role?: UserRole; is_active?: boolean; full_name?: string }) =>
     request<TeamMember>(`/api/tenants/me/users/${userId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+};
+
+// Data retention (Admin)
+export const retentionApi = {
+  overview: () => request<RetentionOverview>('/api/retention'),
+  setAutoDelete: (enabled: boolean) =>
+    request<RetentionOverview>('/api/retention/settings', { method: 'PATCH', body: JSON.stringify({ auto_delete_expired: enabled }) }),
+  setClientRetention: (clientId: string, months: number) =>
+    request<RetentionClient>(`/api/retention/clients/${clientId}`, { method: 'PATCH', body: JSON.stringify({ retention_months: months }) }),
+  hold: (sessionId: string, reason: string) =>
+    request<RetentionSessionItem>(`/api/retention/sessions/${sessionId}/hold`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  release: (sessionId: string) =>
+    request<RetentionSessionItem>(`/api/retention/sessions/${sessionId}/release`, { method: 'POST' }),
+  remove: (sessionIds: string[], reason: string) =>
+    request<DeletionResult>('/api/retention/delete', { method: 'POST', body: JSON.stringify({ session_ids: sessionIds, reason }) }),
 };
 
 // Sessions API

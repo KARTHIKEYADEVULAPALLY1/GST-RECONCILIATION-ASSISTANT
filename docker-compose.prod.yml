@@ -7,6 +7,8 @@
 # The backend refuses to start with insecure settings (default SECRET_KEY / DB password,
 # DEBUG=true, wildcard CORS). Only nginx is published; Postgres and the API stay internal.
 # db-backup writes a compressed pg_dump to ./backups every day and keeps 14 days of them.
+# retention runs the data-retention job daily; it deletes only for firms that turned on
+# automatic deletion (Data retention page), and never sessions on legal hold.
 # Add HTTPS with:  -f docker-compose.prod.yml -f docker-compose.https.yml   (docs/DEPLOYMENT.md)
 # Use a URL-safe POSTGRES_PASSWORD (e.g. `python -c "import secrets; print(secrets.token_hex(24))"`).
 name: gst-reconciliation
@@ -43,6 +45,27 @@ services:
       UVICORN_WORKERS: ${UVICORN_WORKERS:-2}
     depends_on:
       postgres:
+        condition: service_healthy
+
+  retention:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ENVIRONMENT: production
+      DEBUG: "false"
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set}
+      DATABASE_URL: postgresql+asyncpg://gst_user:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/gst_reconciliation
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?ALLOWED_ORIGINS must be set (e.g. https://gst.example.com)}
+    # Starts after the backend has applied migrations, then runs the job every RETENTION_INTERVAL_HOURS.
+    command: ["python", "scripts/retention_job.py", "--every-hours", "${RETENTION_INTERVAL_HOURS:-24}"]
+    healthcheck:
+      disable: true
+    depends_on:
+      backend:
         condition: service_healthy
 
   db-backup:
