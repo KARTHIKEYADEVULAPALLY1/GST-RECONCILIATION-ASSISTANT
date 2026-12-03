@@ -237,7 +237,7 @@ async def _read_upload(file: UploadFile) -> tuple[bytes, str]:
         size += len(chunk)
         if size > max_bytes:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail=f"File exceeds the {settings.MAX_UPLOAD_SIZE_MB} MB upload limit",
             )
         chunks.append(chunk)
@@ -248,7 +248,7 @@ def _parse_or_400(parser, file_bytes: bytes, filename: str) -> ParseResult:
     try:
         return parser(file_bytes, filename)
     except FileTooLargeError as err:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(err)) from err
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(err)) from err
     except (UnsupportedFileFormatError, EmptyFileError, ValueError) as err:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err)) from err
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.8.1 — 2026-12-03
+
+### Security
+- **Backend libraries upgraded to fix known vulnerabilities.** `pip-audit` reported 48 advisories in Starlette 0.41.3, python-multipart 0.0.20 and PyJWT 2.10.1, including denial of service through crafted multipart uploads. Now:
+  - FastAPI 0.115.5 → 0.165.1, with Starlette pinned explicitly at 1.10.0 (FastAPI's web layer, where these fixes land);
+  - python-multipart 0.0.20 → 0.0.34; PyJWT 2.10.1 → 2.15.1; Pydantic 2.10.3 → 2.14.4;
+  - test tools: pytest 8.3.4 → 9.2.0 (one advisory), pytest-asyncio 0.24.0 → 1.5.0.
+  - `pip-audit` now reports no known vulnerabilities in `requirements.txt` or `requirements-dev.txt`.
+
+### Changed
+- Upload size errors use `HTTP_413_CONTENT_TOO_LARGE`; Starlette deprecated the old constant name. Behaviour is the same (413).
+
+### Added
+- **Live-server smoke test** `deploy/smoke_test.sh` and `docs/PRE_LAUNCH_CHECKLIST.md`: run on the server after deployment to check the public certificate (chain, issuer, host name, expiry), the HTTP→HTTPS redirect and security headers, `/api/health` version, readiness, real SMTP delivery through the app's own email code and a real password-reset email, backups and the retention job. Prints no secrets.
+- **CI**: `pip-audit` on both requirements files, and a `production-stack` job that builds the Dockerfiles as committed, starts the production HTTPS stack and checks it over HTTPS.
+
+### Verified
+- The full production stack (`docker-compose.prod.yml` + `docker-compose.https.yml`, Caddy with a local certificate) was built and run end to end over HTTPS; see section 3 of `FINAL_TEST_REPORT.md`.
+
 ## 2.8.0 — 2026-12-03
 
 ### Added

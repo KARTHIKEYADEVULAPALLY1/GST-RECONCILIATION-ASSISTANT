@@ -1,4 +1,4 @@
-# GST Reconciliation Assistant — Test Report (v2.8.0)
+# GST Reconciliation Assistant — Test Report (v2.8.1)
 
 **Date:** 3 December 2026 · **Environment:** Linux, Python 3.13 (CI: 3.12), Node.js 22, PostgreSQL 16, Docker Engine 29
 
@@ -62,15 +62,44 @@ Other checks:
 | `npm run type-check` (strict TypeScript) | ✅ 0 errors |
 | `npm run build` | ✅ success; initial JS 331 kB (103 kB gzip), pages lazy-loaded |
 
-## 3. Production stack (`docker-compose.prod.yml`)
+## 3. Production stack (`docker-compose.prod.yml` + `docker-compose.https.yml`)
 
-Built and started locally (PostgreSQL 16 + API + nginx), then exercised through nginx:
+Built from source and run with production settings (`ENVIRONMENT=production`, random `SECRET_KEY` and database password, `DOMAIN=localhost` so Caddy issues a local certificate), then tested over HTTPS through Caddy:
 
-- All three containers healthy; migrations `0001 → 0002` applied on start; API logs `environment=production, docs=off`.
-- `/api/health` and `/api/health/ready` (DB check) OK; `/api/docs` 404 in production; SPA deep links served; CSP, X-Frame-Options, Referrer-Policy and nosniff headers on every response.
-- Unauthenticated API access → 401; `POST /api/tenants/` → 403.
-- End-to-end: CSV books (Indian number formats, negative credit note) + portal-format GSTR-2B workbook → 4/4 PR rows and 3/4 GSTR-2B rows imported (1 invalid GSTIN reported with sheet/row), amendment sheet listed as not reconciled; credit note matched separately from the invoice with the same number; RCM and "ITC not available" flagged; review → sign-off → 8-tab report downloaded.
-- Browser check (Playwright/Chromium): login, review page, locked upload page with rejected-row notice, authenticated report download; no console errors; demo credentials hidden in the production build.
+| Check | Result |
+|---|---|
+| Containers: postgres, backend, frontend (healthy), retention, db-backup, caddy | ✅ all running |
+| Start-up: migrations `0001 → 0008` applied; API logs `environment=production, docs=off`; retention job's first run ("No firm has automatic deletion turned on"); `db-backup` writes a dump on start | ✅ |
+| HTTP → HTTPS redirect (308); HSTS, CSP, X-Frame-Options, nosniff, Referrer-Policy on responses | ✅ |
+| `/api/health`, `/api/health/ready`; `/api/docs` and `/openapi.json` not exposed; unauthenticated API 401; SPA deep links served | ✅ |
+| Sign-in (wrong password 401, Admin OK); books + GSTR-2B upload; 51 MB upload refused (413); matching; IMS list and Excel; retention overview (24 months for former users) | ✅ |
+| Team: add staff → sign in → deactivate → remove details; removed user can't sign in; forgot-password returns the generic 200 | ✅ |
+| Sign-off refused (409) with unreviewed exceptions; Admin force sign-off; 8-sheet report and supplier follow-up workbook downloaded | ✅ |
+| Client IP: the audit log records the real client address, not Caddy's; a spoofed `X-Forwarded-For` is ignored | ✅ |
+| Backup with data restored into a scratch database with the documented `pg_restore` command: same row counts (purchase register, GSTR-2B, audit log, anonymised user) and `alembic` at `0008` | ✅ |
+| Retention dry run inside the `retention` container | ✅ |
+| Browser (Playwright/Chromium over HTTPS): no demo credentials on the sign-in page; sign-in → dashboard; Clients, Team, Data retention pages | ✅ 7/7 checks, no console errors |
+| Restart of the whole stack: all services back and healthy, data kept, no migrations re-run | ✅ |
+
+Not covered here: a real Let's Encrypt certificate on a public domain, and real Gmail delivery. `deploy/smoke_test.sh` checks both on the live server (`docs/PRE_LAUNCH_CHECKLIST.md`). The script itself was run against this stack:
+
+| Smoke-test run | Result |
+|---|---|
+| Local CA not trusted (like a server whose DNS or ports are wrong) | ✅ reports the chain failure, *Caddy's local test certificate is in use*, and the HTTPS checks fail |
+| Local CA trusted temporarily (standing in for Let's Encrypt) | ✅ containers, redirect, 5 security headers, version 2.8.1, readiness, docs hidden, 401 all pass; only the two expected certificate checks fail (local issuer; 12-hour local certificate under the 14-day check) |
+| SMTP to a local test mail server | ✅ test email and a real password-reset email (link `https://localhost/reset-password?token=…`) received |
+| Mail server stopped | ✅ reports *test email not sent* |
+
+The Dockerfiles and compose files in the repository contain no sandbox proxy or certificate settings; those were added only to a scratch copy used for the build here. CI's `production-stack` job builds the committed files unchanged on a standard GitHub runner.
+
+### Dependency audit
+
+| Check | Result |
+|---|---|
+| `pip-audit -r requirements.txt` (before: 48 advisories in starlette, python-multipart, pyjwt) | ✅ no known vulnerabilities |
+| `pip-audit -r requirements-dev.txt` (before: 1 advisory in pytest) | ✅ no known vulnerabilities |
+| `pip check` | ✅ no broken requirements |
+| Test suite with `-W error::DeprecationWarning` on SQLite and PostgreSQL 16 | ✅ 233 / 233 |
 
 ## 4. Known limitations
 
