@@ -184,3 +184,4 @@
 - [x] FastAPI 0.165.1 / Starlette 1.10.0, python-multipart 0.0.34, PyJWT 2.15.1, Pydantic 2.14.4, pytest 9.2.0; `pip-audit` clean
 - [x] 233 tests on SQLite and PostgreSQL 16 with deprecation warnings as errors
 - [x] Full production stack (Caddy HTTPS) run end to end: uploads, matching, sign-off, reports, team removal, backup and restore, restart
+- [x] Live-server smoke test script and pre-launch checklist; CI builds and runs the production stack, `pip-audit` in CI

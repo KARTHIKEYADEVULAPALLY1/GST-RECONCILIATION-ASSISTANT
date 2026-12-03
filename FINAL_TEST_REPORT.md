@@ -81,7 +81,16 @@ Built from source and run with production settings (`ENVIRONMENT=production`, ra
 | Browser (Playwright/Chromium over HTTPS): no demo credentials on the sign-in page; sign-in → dashboard; Clients, Team, Data retention pages | ✅ 7/7 checks, no console errors |
 | Restart of the whole stack: all services back and healthy, data kept, no migrations re-run | ✅ |
 
-Not covered here: a real Let's Encrypt certificate on a public domain, and real SMTP delivery (tested only against a local SMTP server, see section 1).
+Not covered here: a real Let's Encrypt certificate on a public domain, and real Gmail delivery. `deploy/smoke_test.sh` checks both on the live server (`docs/PRE_LAUNCH_CHECKLIST.md`). The script itself was run against this stack:
+
+| Smoke-test run | Result |
+|---|---|
+| Local CA not trusted (like a server whose DNS or ports are wrong) | ✅ reports the chain failure, *Caddy's local test certificate is in use*, and the HTTPS checks fail |
+| Local CA trusted temporarily (standing in for Let's Encrypt) | ✅ containers, redirect, 5 security headers, version 2.8.1, readiness, docs hidden, 401 all pass; only the two expected certificate checks fail (local issuer; 12-hour local certificate under the 14-day check) |
+| SMTP to a local test mail server | ✅ test email and a real password-reset email (link `https://localhost/reset-password?token=…`) received |
+| Mail server stopped | ✅ reports *test email not sent* |
+
+The Dockerfiles and compose files in the repository contain no sandbox proxy or certificate settings; those were added only to a scratch copy used for the build here. CI's `production-stack` job builds the committed files unchanged on a standard GitHub runner.
 
 ### Dependency audit
 

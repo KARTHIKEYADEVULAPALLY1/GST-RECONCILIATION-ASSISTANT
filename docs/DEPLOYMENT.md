@@ -218,6 +218,12 @@ Database migrations run automatically when the backend starts. Read `CHANGELOG.m
 
 ## 9. Checklist
 
+First run the live-server smoke test (certificate, HTTPS, version, real email); see [`PRE_LAUNCH_CHECKLIST.md`](PRE_LAUNCH_CHECKLIST.md):
+
+```bash
+bash deploy/smoke_test.sh gst.example.com you@yourfirm.in admin@yourfirm.in
+```
+
 - [ ] `.env` has `ENVIRONMENT=production` and new random `SECRET_KEY` and `POSTGRES_PASSWORD`
 - [ ] `https://` opens with a valid certificate; `http://` redirects to it
 - [ ] The first admin's generated password has been changed

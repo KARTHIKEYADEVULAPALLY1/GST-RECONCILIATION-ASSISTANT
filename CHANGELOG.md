@@ -12,6 +12,10 @@
 ### Changed
 - Upload size errors use `HTTP_413_CONTENT_TOO_LARGE`; Starlette deprecated the old constant name. Behaviour is the same (413).
 
+### Added
+- **Live-server smoke test** `deploy/smoke_test.sh` and `docs/PRE_LAUNCH_CHECKLIST.md`: run on the server after deployment to check the public certificate (chain, issuer, host name, expiry), the HTTP→HTTPS redirect and security headers, `/api/health` version, readiness, real SMTP delivery through the app's own email code and a real password-reset email, backups and the retention job. Prints no secrets.
+- **CI**: `pip-audit` on both requirements files, and a `production-stack` job that builds the Dockerfiles as committed, starts the production HTTPS stack and checks it over HTTPS.
+
 ### Verified
 - The full production stack (`docker-compose.prod.yml` + `docker-compose.https.yml`, Caddy with a local certificate) was built and run end to end over HTTPS; see section 3 of `FINAL_TEST_REPORT.md`.
 
