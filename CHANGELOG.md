@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.7.1 — 2026-12-03
+
+### Changed
+- **Retention now follows Section 36 of the CGST Act.** A session is kept for the client's retention months (default 72) from the **due date of the annual return for its financial year**, not from the end of its tax month. The financial year runs April to March, and the due date is 31 December after it ends, so every month of FY 2024-25 (April 2024 to March 2025) expires on 31 December 2031. Before, April 2024 would have expired on 30 April 2030, up to about 20 months early.
+- The Data retention page shows how each expiry date was worked out, e.g. "FY 2024-25, annual return due 31 Dec 2025, + 72 months".
+- **Releasing a legal hold asks for the date the proceeding was disposed of** (`POST /api/retention/sessions/{id}/release` now needs `{"disposal_date": "YYYY-MM-DD"}`, not in the future). The session is then kept until its normal expiry or 12 months after that date, whichever is later. The date is stored (`hold_disposal_date`), shown on the page, and never moved earlier by a later release.
+- Deletion and release audit entries record the financial year, due date, disposal date and how the expiry was worked out. The daily job prints the same explanation.
+
+### Added
+- **Annual return due-date overrides** per financial year (`PUT /api/retention/due-dates/{fy_start}`, Admins only), for years the government extended the due date. A date can only be moved later than the statutory or current date; each change writes one audit entry. Shown in a new *Annual return due dates* section of the Data retention page with the number of sessions in each year.
+- A *Legal holds and released holds* list on the Data retention page for sessions not expiring soon that are on hold or were kept after a proceeding.
+- Migration `0007`: `annual_return_due_dates` table and `reconciliation_sessions.hold_disposal_date`.
+
+### Upgrade notes
+- After upgrading, sessions from FY 2017-18 to FY 2020-21 use 31 December as the due date. The government extended the due dates for those years (see `docs/DEPLOYMENT.md`); enter the extended dates on the Data retention page before deleting anything from those years.
+- Automatic deletion is still off unless an Administrator turned it on. If it is on, run `scripts/retention_job.py --dry-run` after upgrading.
+
 ## 2.7.0 — 2026-12-03
 
 ### Added

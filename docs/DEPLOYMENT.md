@@ -153,7 +153,20 @@ To restore a backup copied from elsewhere, put the file in `backups/` first. To 
 
 ## 6. Data retention
 
-Administrators set how long each client's data is kept, place legal holds and delete expired sessions on the **Data retention** page (see `docs/PRIVACY.md` for the rules). Optionally, a firm can turn on **automatic deletion** there. The `retention` service in `docker-compose.prod.yml` then runs the job once a day (`RETENTION_INTERVAL_HOURS`, default 24). It deletes sessions that are past retention and not on legal hold, only for firms that turned the setting on, and writes an audit entry for each.
+Administrators set how long each client's data is kept, place legal holds and delete expired sessions on the **Data retention** page (see `docs/PRIVACY.md` for the rules).
+
+**How expiry is worked out (Section 36 of the CGST Act).** A session is kept for the client's retention months (default 72) from the due date of the annual return for its financial year, taken as 31 December after the year ends. All twelve months of FY 2024-25 (April 2024 to March 2025) therefore expire together, on 31 December 2031. When a legal hold is released, the Administrator enters the date the proceeding was disposed of, and the session is kept until its normal expiry or 12 months after that date, whichever is later. The page shows the calculation for each session.
+
+**Enter extended due dates for early years.** The government extended the annual return due date for several early financial years, so 31 December is too early for them. Before deleting anything from these years, an Administrator should enter the extended date in *Annual return due dates* on the Data retention page (a date can only be moved later, and each change is audited). Published reports of the extensions include:
+
+| Financial year | Statutory date used by default | Reported extended date | Source to check |
+|---|---|---|---|
+| 2017-18 | 31 Dec 2018 | extended several times into 2019 and beyond; reports differ | CBIC notifications for GSTR-9, FY 2017-18 |
+| 2018-19 | 31 Dec 2019 | 31 Dec 2020 (later reports mention 31 Mar 2021) | GST Council press release, 9 Oct 2020 (https://gstcouncil.gov.in/sites/default/files/2024-02/annualreturnpressrelease_09102020.pdf); Business Standard, 24 Oct 2020 |
+| 2019-20 | 31 Dec 2020 | 31 Mar 2021 | SCC Online, 1 Mar 2021 (https://www.scconline.com/post/2021/03/01/due-date-for-furnishing-of-gstr-9-and-gstr-9c-for-the-financial-year-2019-20-extended-further-to-31-03-2021/) |
+| 2020-21 | 31 Dec 2021 | 28 Feb 2022 | Taxmann (https://www.taxmann.com/post/blog/cbic-extended-due-date-of-gstr-9-and-gstr-9c-for-fy-2020-21-to-february-28th-2022/) |
+
+These are secondary sources and some disagree. Confirm each date against the CBIC notification (https://cbic-gst.gov.in) before entering it, and keep a note of the notification number. Later years have also been extended for some states or taxpayers; enter those dates too if they apply to your clients. Optionally, a firm can turn on **automatic deletion** there. The `retention` service in `docker-compose.prod.yml` then runs the job once a day (`RETENTION_INTERVAL_HOURS`, default 24). It deletes sessions that are past retention and not on legal hold, only for firms that turned the setting on, and writes an audit entry for each.
 
 Automatic deletion is off for every firm until an Administrator turns it on, so running the service changes nothing by itself.
 
@@ -204,5 +217,6 @@ Database migrations run automatically when the backend starts. Read `CHANGELOG.m
 - [ ] A restore has been rehearsed
 - [ ] The server's own updates are applied (`unattended-upgrades` on Ubuntu/Debian, or Windows Update)
 - [ ] Each client's retention period is set, and periods under assessment or appeal are on legal hold
+- [ ] Extended annual return due dates are entered for FY 2017-18 to 2020-21 (and any later year that was extended), checked against the CBIC notifications
 - [ ] If automatic deletion is on: `--dry-run` lists what you expect
 - [ ] `docs/PRIVACY.md` has been completed and reviewed by a lawyer

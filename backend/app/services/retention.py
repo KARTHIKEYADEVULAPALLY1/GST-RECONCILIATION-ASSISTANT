@@ -1,8 +1,9 @@
 """Data retention: expiry of reconciliation sessions, legal holds and deletion.
 
-A session is *past retention* when the last day of its tax period plus the client's
-``retention_months`` is before today. Expiry is counted from the tax period, never from the
-upload date, so re-uploading old data doesn't extend its life.
+A session is *past retention* when the annual return due date of its financial year plus the
+client's ``retention_months`` (default 72) is before today, following Section 36 of the CGST
+Act. A released legal hold adds "disposal date + 12 months" as a second floor. Expiry never
+depends on the upload date, so re-uploading old data doesn't change it.
 
 Deletion removes the session and everything stored for it (books rows, GSTR-2B rows, match
 results and the IMS decisions held on those rows). Uploaded files are never stored, and
@@ -27,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.audit import AuditAction
 from app.models.client import Client
 from app.models.reconciliation import GSTR2BRecord, MatchResult, PRRecord, ReconciliationSession
+from app.models.retention import AnnualReturnDueDate
 from app.models.tenant import Tenant
 from app.services.audit_service import write_audit_log
 
@@ -46,25 +48,124 @@ AUTOMATIC_REASON = "Retention period ended (automatic deletion)"
 DeletionMode = Literal["manual", "automatic"]
 
 
-# ─── Dates ───────────────────────────────────────────────────────────────────────────────
+# ─── Dates (Section 36, CGST Act) ────────────────────────────────────────────────────────
+#
+# Accounts and records are kept until 72 months from the due date of the annual return for
+# the financial year they relate to, and, where an appeal, revision or other proceeding is
+# pending, until one year after its final disposal (if that is later).
 
-def period_end(year: int, month: int) -> date:
-    """Last day of the tax period (month)."""
-    return date(year, month, calendar.monthrange(year, month)[1])
-
-
-def expiry_date(period_year: int, period_month: int, retention_months: int) -> date:
-    """Last day of the month ``retention_months`` after the tax period.
-
-    The period ends on a month-end, so adding whole months lands on that month's end:
-    February 2024 (29th) + 12 months → 28 February 2025; + 48 months → 29 February 2028.
-    """
-    index = period_year * 12 + (period_month - 1) + retention_months
-    return period_end(index // 12, index % 12 + 1)
+HOLD_DISPOSAL_MONTHS = 12
 
 
-def is_past_retention(period_year: int, period_month: int, retention_months: int, today: date) -> bool:
-    return expiry_date(period_year, period_month, retention_months) < today
+def financial_year_start(period_year: int, period_month: int) -> int:
+    """Calendar year the financial year (April to March) starts in: Mar 2025 → 2024."""
+    return period_year if period_month >= 4 else period_year - 1
+
+
+def financial_year_label(fy_start: int) -> str:
+    return f"{fy_start}-{(fy_start + 1) % 100:02d}"
+
+
+def statutory_due_date(fy_start: int) -> date:
+    """Annual return due date: 31 December of the calendar year in which the FY ends."""
+    return date(fy_start + 1, 12, 31)
+
+
+def add_months(day: date, months: int) -> date:
+    """Same day ``months`` later, clamped to the month's end (29 Feb 2024 + 12 → 28 Feb 2025)."""
+    index = day.year * 12 + (day.month - 1) + months
+    year, month = index // 12, index % 12 + 1
+    return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
+
+
+def format_day(day: date) -> str:
+    return f"{day.day} {day:%b %Y}"
+
+
+@dataclass(frozen=True)
+class Expiry:
+    """How a session's retention expiry was worked out. ``expiry`` is the last day the data
+    must be kept; it may be deleted from the next day."""
+
+    financial_year_start: int
+    due_date: date
+    due_date_extended: bool
+    retention_months: int
+    normal_expiry: date
+    disposal_date: date | None
+    disposal_expiry: date | None
+    expiry: date
+
+    @property
+    def financial_year(self) -> str:
+        return financial_year_label(self.financial_year_start)
+
+    @property
+    def basis(self) -> str:
+        text = (
+            f"FY {self.financial_year}, annual return due {format_day(self.due_date)}"
+            f"{' (extended)' if self.due_date_extended else ''}, + {self.retention_months} months"
+        )
+        if self.disposal_date is not None and self.disposal_expiry is not None:
+            text += (
+                f" = {format_day(self.normal_expiry)}; proceeding disposed of {format_day(self.disposal_date)},"
+                f" + {HOLD_DISPOSAL_MONTHS} months = {format_day(self.disposal_expiry)}; the later date applies"
+            )
+        return text
+
+
+def compute_expiry(
+    period_year: int,
+    period_month: int,
+    retention_months: int,
+    *,
+    due_date_override: date | None = None,
+    disposal_date: date | None = None,
+) -> Expiry:
+    fy = financial_year_start(period_year, period_month)
+    statutory = statutory_due_date(fy)
+    # An override can only extend the period; an earlier value is ignored.
+    due = max(statutory, due_date_override) if due_date_override else statutory
+    normal = add_months(due, retention_months)
+    disposal_expiry = add_months(disposal_date, HOLD_DISPOSAL_MONTHS) if disposal_date else None
+    return Expiry(
+        financial_year_start=fy,
+        due_date=due,
+        due_date_extended=due != statutory,
+        retention_months=retention_months,
+        normal_expiry=normal,
+        disposal_date=disposal_date,
+        disposal_expiry=disposal_expiry,
+        expiry=max(normal, disposal_expiry) if disposal_expiry else normal,
+    )
+
+
+def expiry_date(period_year: int, period_month: int, retention_months: int, **kw) -> date:
+    return compute_expiry(period_year, period_month, retention_months, **kw).expiry
+
+
+def is_past_retention(period_year: int, period_month: int, retention_months: int, today: date, **kw) -> bool:
+    return expiry_date(period_year, period_month, retention_months, **kw) < today
+
+
+async def due_date_overrides(db: AsyncSession, tenant_id: UUID) -> dict[int, date]:
+    rows = await db.execute(
+        select(AnnualReturnDueDate.financial_year_start, AnnualReturnDueDate.due_date).where(
+            AnnualReturnDueDate.tenant_id == tenant_id
+        )
+    )
+    return {fy: due for fy, due in rows.all()}
+
+
+def session_expiry(session: ReconciliationSession, client: Client, overrides: dict[int, date]) -> Expiry:
+    fy = financial_year_start(session.period_year, session.period_month)
+    return compute_expiry(
+        session.period_year,
+        session.period_month,
+        client.retention_months,
+        due_date_override=overrides.get(fy),
+        disposal_date=session.hold_disposal_date,
+    )
 
 
 # ─── Listing ─────────────────────────────────────────────────────────────────────────────
@@ -73,11 +174,15 @@ def is_past_retention(period_year: int, period_month: int, retention_months: int
 class RetentionItem:
     session: ReconciliationSession
     client: Client
-    expiry: date
+    expiry_info: Expiry
     expired: bool
     pr_records: int = 0
     gstr2b_records: int = 0
     match_results: int = 0
+
+    @property
+    def expiry(self) -> date:
+        return self.expiry_info.expiry
 
     @property
     def deletable(self) -> bool:
@@ -109,9 +214,11 @@ async def retention_items(
     warning_days: int = WARNING_DAYS,
     session_ids: list[UUID] | None = None,
     lock: bool = False,
+    include_holds: bool = False,
 ) -> list[RetentionItem]:
     """Sessions of one firm that are past retention or expire within ``warning_days``,
-    ordered by expiry date. With ``session_ids``, exactly those sessions (any expiry)."""
+    ordered by expiry date. With ``session_ids``, exactly those sessions (any expiry).
+    With ``include_holds``, also sessions on legal hold or with a hold disposal date."""
     stmt = (
         select(ReconciliationSession, Client)
         .join(Client, Client.id == ReconciliationSession.client_id)
@@ -123,12 +230,14 @@ async def retention_items(
         stmt = stmt.with_for_update(of=ReconciliationSession)
 
     horizon = today + timedelta(days=warning_days)
+    overrides = await due_date_overrides(db, tenant_id)
     items: list[RetentionItem] = []
     for session, client in (await db.execute(stmt)).all():
-        expiry = expiry_date(session.period_year, session.period_month, client.retention_months)
-        if session_ids is None and expiry > horizon:
-            continue
-        items.append(RetentionItem(session=session, client=client, expiry=expiry, expired=expiry < today))
+        info = session_expiry(session, client, overrides)
+        if session_ids is None and info.expiry > horizon:
+            if not (include_holds and (session.legal_hold or session.hold_disposal_date)):
+                continue
+        items.append(RetentionItem(session=session, client=client, expiry_info=info, expired=info.expiry < today))
 
     counts = await _row_counts(db, [i.session.id for i in items])
     for item in items:
@@ -181,7 +290,11 @@ async def _delete_item(
         "session_name": session.name,
         "status": session.status.value,
         "retention_months": item.client.retention_months,
+        "financial_year": item.expiry_info.financial_year,
+        "annual_return_due_date": item.expiry_info.due_date.isoformat(),
+        "hold_disposal_date": item.expiry_info.disposal_date.isoformat() if item.expiry_info.disposal_date else None,
         "expiry_date": item.expiry.isoformat(),
+        "expiry_basis": item.expiry_info.basis,
         "pr_records": item.pr_records,
         "gstr2b_records": item.gstr2b_records,
         "match_results": item.match_results,
@@ -293,7 +406,8 @@ async def run_automatic_deletion(db: AsyncSession, today: date, *, dry_run: bool
                 continue
             if dry_run:
                 entry = {"session_id": str(item.session.id), "client_name": item.client.name, "period": item.period,
-                         "expiry_date": item.expiry.isoformat(), "pr_records": item.pr_records,
+                         "expiry_date": item.expiry.isoformat(), "expiry_basis": item.expiry_info.basis,
+                         "pr_records": item.pr_records,
                          "gstr2b_records": item.gstr2b_records, "match_results": item.match_results}
             else:
                 entry = await _delete_item(

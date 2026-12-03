@@ -72,7 +72,14 @@ export interface RetentionSessionItem {
   period_year: number;
   status: SessionStatus;
   retention_months: number;
+  financial_year: string;
+  annual_return_due_date: string;
+  due_date_extended: boolean;
+  normal_expiry_date: string;
+  hold_disposal_date: string | null;
+  disposal_expiry_date: string | null;
   expiry_date: string;
+  expiry_basis: string;
   expired: boolean;
   deletable: boolean;
   pr_records: number;
@@ -98,7 +105,18 @@ export interface RetentionOverview {
   default_retention_months: number;
   expired: RetentionSessionItem[];
   expiring: RetentionSessionItem[];
+  held: RetentionSessionItem[];
   clients: RetentionClient[];
+  due_dates: DueDateItem[];
+}
+
+export interface DueDateItem {
+  financial_year_start: number;
+  financial_year: string;
+  statutory_due_date: string;
+  due_date: string;
+  extended: boolean;
+  session_count: number;
 }
 
 export interface DeletionResult {

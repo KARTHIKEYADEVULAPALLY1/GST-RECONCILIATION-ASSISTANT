@@ -53,9 +53,9 @@ Reconciles a client's **Purchase Register (books)** with the **GSTR-2B** stateme
   - The page reminds users that records with no action are deemed accepted when GSTR-2B is generated, that acceptance doesn't decide ITC eligibility, and that "pending" is restricted for some credit notes.
 - **Carry-forward across months.** Unresolved "in books, not in GSTR-2B" items from a client's earlier months are tracked into later ones: either *found in this month's GSTR-2B* (and recommended for Accept), or *missing for N months*, with the Section 16(4) deadline (30 November after the financial year, or the annual return date if earlier).
 - **Data retention and legal hold** (*Data retention* page, Admins only).
-  - Each client has a retention period in months (default 72), counted from the end of each session's tax period.
+  - Retention follows Section 36 of the CGST Act: each client has a retention period in months (default 72), counted from the due date of the annual return for the session's financial year (31 December after the year ends, so all of FY 2024-25 is kept until 31 December 2031). Administrators can enter an extended due date for a year; it can only be moved later. Each expiry date is shown with how it was worked out.
   - The page lists sessions past retention and those expiring in the next 90 days, with row counts and hold status. Selected sessions can be deleted together with all their rows, after a confirmation that names the number of sessions and records.
-  - A legal hold (with a reason, e.g. "assessment pending") stops a session from being deleted until it's released.
+  - A legal hold (with a reason, e.g. "assessment pending") stops a session from being deleted until it's released. Releasing it asks for the date the proceeding was disposed of, and the session is then kept for at least 12 more months after that date.
   - Optional automatic deletion runs daily for firms that turn it on (off by default), with a dry-run mode.
   - Every change, hold, release and deletion is audited, and audit entries outlive the data they describe.
 - **Append-only audit trail.** Uploads, matching runs, reviews, links, sign-off and re-open, deletions and report downloads are all logged with user, time and IP. A PostgreSQL rule rejects updates and deletes on the audit table.
