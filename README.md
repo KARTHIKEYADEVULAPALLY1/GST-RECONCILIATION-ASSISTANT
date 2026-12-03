@@ -52,12 +52,18 @@ Reconciles a client's **Purchase Register (books)** with the **GSTR-2B** stateme
   - Reviewers can override any recommendation (audited), and the list exports to Excel to work through on the portal.
   - The page reminds users that records with no action are deemed accepted when GSTR-2B is generated, that acceptance doesn't decide ITC eligibility, and that "pending" is restricted for some credit notes.
 - **Carry-forward across months.** Unresolved "in books, not in GSTR-2B" items from a client's earlier months are tracked into later ones: either *found in this month's GSTR-2B* (and recommended for Accept), or *missing for N months*, with the Section 16(4) deadline (30 November after the financial year, or the annual return date if earlier).
+- **Data retention and legal hold** (*Data retention* page, Admins only).
+  - Each client has a retention period in months (default 72), counted from the end of each session's tax period.
+  - The page lists sessions past retention and those expiring in the next 90 days, with row counts and hold status. Selected sessions can be deleted together with all their rows, after a confirmation that names the number of sessions and records.
+  - A legal hold (with a reason, e.g. "assessment pending") stops a session from being deleted until it's released.
+  - Optional automatic deletion runs daily for firms that turn it on (off by default), with a dry-run mode.
+  - Every change, hold, release and deletion is audited, and audit entries outlive the data they describe.
 - **Append-only audit trail.** Uploads, matching runs, reviews, links, sign-off and re-open, deletions and report downloads are all logged with user, time and IP. A PostgreSQL rule rejects updates and deletes on the audit table.
 - **Multi-tenant role-based access control.** Every query is scoped to the tenant.
 
 | Role | Can do |
 |---|---|
-| **Admin** | Everything a Reviewer can, plus manage users (create, change role, deactivate), force sign-off, re-open completed sessions and delete draft sessions. |
+| **Admin** | Everything a Reviewer can, plus manage users (create, change role, deactivate), force sign-off, re-open completed sessions, delete draft sessions, and manage data retention (retention periods, legal holds, deleting expired sessions). |
 | **Reviewer** | Create sessions, upload files, run matching, accept/reject/undo, manually link, sign off. |
 | **Viewer** | Read only: dashboards, results, the session audit trail and report downloads. |
 
@@ -146,6 +152,7 @@ docker compose -f docker-compose.prod.yml -f docker-compose.https.yml exec \
 - **HTTPS:** `docker-compose.https.yml` adds Caddy, which gets and renews a certificate for `DOMAIN` automatically and sends HSTS. Without it, only nginx is published (`HTTP_PORT`, default 80). PostgreSQL and the API always stay on the internal network.
 - **Backups:** the `db-backup` service writes a compressed `pg_dump` to `./backups` daily and keeps 14 days (`BACKUP_KEEP_DAYS`). Copy them off the server; restore steps are in the guide.
 - **Email:** set `SMTP_*` for password-reset and email-confirmation emails. Without SMTP, emails go to the backend log.
+- **Data retention:** the `retention` service runs the daily deletion job. It deletes nothing unless a firm's Administrator turns on automatic deletion. `python scripts/retention_job.py --dry-run` lists what it would delete.
 - **Error monitoring:** set `SENTRY_DSN` to report unhandled errors to Sentry. No request contents or user details are sent.
 - When `ENVIRONMENT=production`, the API **refuses to start** if any of these is true:
   - `SECRET_KEY` is the placeholder or shorter than 32 characters.

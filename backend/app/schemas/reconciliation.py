@@ -45,6 +45,8 @@ class SessionResponse(BaseModel):
     completed_at: datetime | None = None
     created_at: datetime
     created_by: UUID
+    legal_hold: bool = False
+    legal_hold_reason: str | None = None
 
 
 class ImportRowError(BaseModel):

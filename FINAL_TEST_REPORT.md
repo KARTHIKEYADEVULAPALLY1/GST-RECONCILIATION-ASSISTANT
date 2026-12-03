@@ -1,6 +1,6 @@
-# GST Reconciliation Assistant — Test Report (v2.6.0)
+# GST Reconciliation Assistant — Test Report (v2.7.0)
 
-**Date:** 2 December 2026 · **Environment:** Linux, Python 3.13 (CI: 3.12), Node.js 22, PostgreSQL 16, Docker Engine 29
+**Date:** 3 December 2026 · **Environment:** Linux, Python 3.13 (CI: 3.12), Node.js 22, PostgreSQL 16, Docker Engine 29
 
 ## 1. Backend
 
@@ -18,9 +18,10 @@
 | `test_supplier_followup.py` — grouping into the three kinds, accepted items excluded, rejected kept, tax at stake and ordering, email text, workbook (index + per-supplier sheets, single supplier, unknown supplier 404), audit, viewer access, tenant isolation, empty session | 3 | ✅ | ✅ |
 | `test_ims.py` — recommendation rules (engine, review decisions, manual links, reverse charge, carry-forward, overrides, warnings), Section 16(4) deadlines, carry-forward status, April→May→June flow (found / still missing / settled), overrides (roles, audit, clear), Excel export, tenant scope, locked session | 17 | ✅ | ✅ |
 | `test_account_security.py` — generic forgot-password reply, reset flow (single use, signs out older tokens, new password works), link replacement and expiry, hash-only storage, throttle, inactive users, one link per firm, change-password token rotation, sign-up confirmation and resend, Admin-added users confirmed, real SMTP delivery (aiosmtpd), Sentry off without DSN and private settings when on | 8 | ✅ | ✅ |
+| `test_retention.py` — expiry at month ends, year ends and leap years; past retention only after the expiry day; overview (past / expiring in 90 days, row counts, hold status); held, not-yet-expired and reason-less deletions refused; deletion removes all rows and keeps earlier audit entries; draft delete respects holds; per-client retention; Reviewer/Viewer 403 on every endpoint; other firm 404 (including mixed requests); automatic deletion off by default, dry run changes nothing, holds and inactive firms skipped; exactly one audit entry per change, hold, release and deletion; custom validation errors give 422 | 16 | ✅ | ✅ |
 | `test_api.py` — full end-to-end workflow | 1 | ✅ | ✅ |
 | `test_review_summary.py` — category preservation across reviews | 1 | ✅ | ✅ |
-| **Total** | **205** | **205 passed** | **205 passed** |
+| **Total** | **221** | **221 passed** | **221 passed** |
 
 Other checks:
 
@@ -31,6 +32,10 @@ Other checks:
 | Backups: `db-backup` writes a dump on start; restore of a damaged database (real schema, seeded data) with the documented `pg_restore` command brings back the deleted rows; retention deletes 14- and 20-day-old files and keeps a 13-day-old one | ✅ |
 | `docker compose -f docker-compose.prod.yml -f docker-compose.https.yml config` (nginx no longer published), `caddy validate`, `nginx -t` | ✅ |
 | nginx client IP: a faked `X-Forwarded-For` from a direct client is ignored; one from a private-network proxy is used | ✅ |
+| PostgreSQL runs now install the production append-only audit rules (before, the tests created tables without them and missed the session-delete failure) | ✅ |
+| Migration `0006` on PostgreSQL 16 with data: at `0005` deleting a session with an audit entry fails (bug reproduced); after `0006` it succeeds and the audit row keeps the session id; defaults 72 / no hold / auto-delete off; downgrade (foreign key re-added `NOT VALID`) and re-upgrade; `alembic check` clean | ✅ |
+| `scripts/retention_job.py`: no firm enabled → nothing; enabled → dry run lists, real run deletes and audits as *system: automatic retention*, second run finds nothing; `--every-hours` loop runs repeatedly and survives a failed run | ✅ |
+| Browser: *Data retention* page with 3 expired and 1 expiring session: place hold (held row can't be selected) → select all (2) → confirmation names 2 sessions and 14 records → delete → only the held session left; client retention 72 → 60 with warning moves a session into past retention; auto-delete turned on after confirm | ✅ 12/12 checks, no console errors |
 | Repeated runs (stability) | ✅ passed ×3, no flaky tests |
 | Dev compose with custom `POSTGRES_HOST_PORT` / `POSTGRES_VOLUME_NAME`: Postgres healthy on the custom port, project-scoped container name | ✅ |
 | Browser: IMS Actions page for May with an April session: carry-forward (found / missing for 1 month, s.16(4) deadline), recommended actions and bases, credit-note warning, override to Reject with note, Excel download | ✅ no console errors |
@@ -64,6 +69,6 @@ Built and started locally (PostgreSQL 16 + API + nginx), then exercised through 
 ## 4. Known limitations
 
 - Level-1 matching only (exact key). Fuzzy invoice-number matching, amendment (B2BA / CDNRA), ISD and import (IMPG) sheets are not reconciled automatically.
-- Retention periods are not enforced automatically; old data is deleted by hand (see `docs/PRIVACY.md`).
+- Retention is counted from the end of the tax period, not the annual return due date used by Section 36 CGST Act; set longer periods where needed (see `docs/PRIVACY.md`). Audit entries are never deleted.
 - Login and reset throttling is per backend process; add proxy-level rate limiting when running several replicas.
 - Re-running matching replaces earlier review decisions (the UI warns first).

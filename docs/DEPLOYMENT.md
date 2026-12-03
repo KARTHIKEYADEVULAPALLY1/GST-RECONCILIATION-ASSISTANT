@@ -151,7 +151,32 @@ Restoring replaces the database with the contents of a backup. The commands are 
 
 To restore a backup copied from elsewhere, put the file in `backups/` first. To rehearse a restore without touching live data, run the same `pg_restore` with `-d` set to a scratch database created with `createdb` in the `db-backup` container. Rehearse it at least once, so you know the backups work before you need them.
 
-## 6. Error monitoring (optional)
+## 6. Data retention
+
+Administrators set how long each client's data is kept, place legal holds and delete expired sessions on the **Data retention** page (see `docs/PRIVACY.md` for the rules). Optionally, a firm can turn on **automatic deletion** there. The `retention` service in `docker-compose.prod.yml` then runs the job once a day (`RETENTION_INTERVAL_HOURS`, default 24). It deletes sessions that are past retention and not on legal hold, only for firms that turned the setting on, and writes an audit entry for each.
+
+Automatic deletion is off for every firm until an Administrator turns it on, so running the service changes nothing by itself.
+
+See what the job would delete, without changing anything:
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.https.yml exec retention python scripts/retention_job.py --dry-run
+```
+
+See what it did:
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.https.yml logs retention
+```
+
+**Without Docker** (the backend run directly on a server), schedule the same command once a day from the `backend` folder, with the same `.env`:
+
+- Linux (`crontab -e`): `15 2 * * * cd /opt/gst/backend && /opt/gst/venv/bin/python scripts/retention_job.py >> /var/log/gst-retention.log 2>&1`
+- Windows (admin PowerShell): `schtasks /Create /SC DAILY /ST 02:15 /TN "GST retention" /TR "C:\gst\venv\Scripts\python.exe C:\gst\backend\scripts\retention_job.py"`
+
+Deleted sessions stay in database backups until those age out (14 days by default), so a mistaken deletion can be recovered by a restore within that time.
+
+## 7. Error monitoring (optional)
 
 Set `SENTRY_DSN` in `.env` to a project DSN from [Sentry](https://sentry.io) (hosted, or self-hosted) and restart the backend. Unhandled errors are then reported with their stack trace.
 
@@ -159,7 +184,7 @@ To protect client data, the app never sends request bodies (uploaded files), loc
 
 Without Sentry, errors are in the backend log: `docker compose ... logs --since 24h backend`.
 
-## 7. Upgrading
+## 8. Upgrading
 
 ```bash
 git pull
@@ -169,7 +194,7 @@ docker compose -f docker-compose.prod.yml -f docker-compose.https.yml up -d --bu
 
 Database migrations run automatically when the backend starts. Read `CHANGELOG.md` before upgrading.
 
-## 8. Checklist
+## 9. Checklist
 
 - [ ] `.env` has `ENVIRONMENT=production` and new random `SECRET_KEY` and `POSTGRES_PASSWORD`
 - [ ] `https://` opens with a valid certificate; `http://` redirects to it
@@ -178,4 +203,6 @@ Database migrations run automatically when the backend starts. Read `CHANGELOG.m
 - [ ] `backups/` gets a new file every day, and copies go off the server
 - [ ] A restore has been rehearsed
 - [ ] The server's own updates are applied (`unattended-upgrades` on Ubuntu/Debian, or Windows Update)
+- [ ] Each client's retention period is set, and periods under assessment or appeal are on legal hold
+- [ ] If automatic deletion is on: `--dry-run` lists what you expect
 - [ ] `docs/PRIVACY.md` has been completed and reviewed by a lawyer

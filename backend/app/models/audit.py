@@ -41,6 +41,10 @@ class AuditAction(str, enum.Enum):
     CLIENT_CREATED = "client_created"
     CLIENT_UPDATED = "client_updated"
     IMS_ACTION_SET = "ims_action_set"
+    RETENTION_UPDATED = "retention_updated"
+    LEGAL_HOLD_SET = "legal_hold_set"
+    LEGAL_HOLD_RELEASED = "legal_hold_released"
+    RETENTION_DELETED = "retention_deleted"
 
 
 class AuditLog(UUIDPrimaryKeyMixin, Base):
@@ -59,11 +63,9 @@ class AuditLog(UUIDPrimaryKeyMixin, Base):
         nullable=False,
         index=True,
     )
-    session_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("reconciliation_sessions.id", ondelete="SET NULL"),
-        nullable=True,
-    )
+    # Deliberately not a foreign key: entries outlive the session they describe. (A SET NULL
+    # foreign key can't work here, because the append-only rule blocks the update.)
+    session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         nullable=False,

@@ -46,13 +46,21 @@ We have written contracts with these providers that require them to protect the 
 |---|---|---|
 | Reconciliation data and reports for a financial year | [Until 72 months from the due date of the annual return for that year, or longer while an appeal, revision or other proceeding about that period is pending] | Section 36 of the CGST Act, 2017 requires registered persons to keep books and records for 72 months from the due date of the annual return for the year, and longer while proceedings are pending. [Confirm with your lawyer whether, and for how long, this applies to the firm's working copies or only to the client's own records, and align it with your engagement letter and professional record-keeping obligations.] |
 | User accounts | While the person has access, then [N months] | Account security and audit |
-| Audit log | [Same as the reconciliation data it relates to] | Evidence of who reviewed and signed off |
+| Audit log | [Indefinitely / N years: the software does not delete audit entries, including the record of deleted sessions] | Evidence of who reviewed and signed off |
 | Password-reset and email-confirmation links | Single use; expire after 60 minutes (reset) or 48 hours (confirmation). [Old link records are deleted after N days.] | Account security |
 | Backups | 14 days on the server (`BACKUP_KEEP_DAYS`), [N days] off-site | Recovery after loss or damage |
 
-At the end of the period we delete the data [by deleting the client / session in the app, which removes its rows; backups age out within the backup period].
+**How the software applies retention** (describe what you have configured):
 
-[Note: the software does not yet delete data automatically when a retention period ends. Describe the manual process you follow, e.g. a review each April.]
+- Each client has a retention period in months (default 72), set by an Administrator on the *Data retention* page. Every change is recorded in the audit log.
+- A month's reconciliation is *past retention* when the last day of that tax month plus the client's retention period has passed. The software counts from the **end of the tax period**, not from the annual return's due date.
+  > **For your lawyer:** Section 36 counts 72 months from the *due date of the annual return*, which for GSTR-9 is normally 31 December after the financial year, often extended. That is up to about 20 months after the end of a tax month: April 2023 ends on 30 April 2023, but the FY 2023-24 annual return was due on 31 December 2024. A 72-month setting can therefore end up to about 20 months **before** the statutory period. To cover it, set a longer period (e.g. [92] months covers every month of a financial year when the due date is 31 December and not extended), or confirm that the firm's working copies are not subject to Section 36.
+- A session can be placed on **legal hold** with a reason (e.g. "assessment pending"). Held sessions are never deleted, by hand or automatically, until an Administrator releases the hold. Placing and releasing holds is audited.
+- At the end of the period, an Administrator deletes the data from the *Data retention* page [or: the firm has turned on automatic deletion, and a daily job deletes past-retention sessions that are not on hold]. Deletion removes the session's books rows, GSTR-2B rows, match results and IMS decisions. Uploaded files are never stored.
+- The audit log is kept: each deletion adds one entry recording the client, period, row counts, who deleted it (or that the daily job did), when, and why. [Decide how long audit entries are kept and how they are removed; the software keeps them indefinitely.]
+- Deleted data remains in backups until they age out ([14] days on the server, [N] days off-site).
+
+[Describe your review process, e.g. "An Administrator reviews the Data retention page each April and places holds for any period under assessment, appeal or other proceedings before anything is deleted."]
 
 ## 5. How we protect the data
 

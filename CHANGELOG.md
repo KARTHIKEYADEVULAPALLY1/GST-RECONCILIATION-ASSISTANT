@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.7.0 — 2026-12-03
+
+### Added
+- **Retention period per client** (`retention_months`, default 72), set by Administrators on the new *Data retention* page (`PATCH /api/retention/clients/{id}`). A session is past retention when the last day of its tax period plus the client's retention months is before today (Indian date). Expiry is counted from the tax period, never the upload date.
+- **Legal hold per session** with a required reason (`POST /api/retention/sessions/{id}/hold`, `.../release`; Admins only). A session on hold is never deleted: not from the Data retention page, not by the daily job, and not by the existing draft-session delete.
+- **Data retention page** (`GET /api/retention`):
+  - sessions past retention and sessions expiring within 90 days, with client, period, expiry date, row counts and hold status;
+  - select and delete (`POST /api/retention/delete`), all or nothing, after a confirmation that names the number of sessions and records, with a required reason.
+- **Deletion** removes the session's books rows, GSTR-2B rows, match results and IMS decisions (uploaded files are never stored; carry-forward is computed, not stored). It writes one audit entry per session with client, period, row counts, who deleted it, the reason, and *manual* or *automatic*. Requests are tenant-scoped: another firm's session gives 404.
+- **Optional automatic deletion**: a firm-level setting, off by default (`PATCH /api/retention/settings`). `scripts/retention_job.py` deletes past-retention sessions not on hold for firms that turned it on; `--dry-run` only lists them. A new `retention` service in `docker-compose.prod.yml` runs it daily.
+- Every retention change, auto-delete setting change, hold, release and deletion writes exactly one audit entry (new actions `retention_updated`, `legal_hold_set`, `legal_hold_released`, `retention_deleted`).
+- Migration `0006`.
+
+### Fixed
+- **Deleting a session failed on PostgreSQL once it had audit entries** (in practice, always). `audit_logs.session_id` was a foreign key with `ON DELETE SET NULL`. That action is an UPDATE, which the append-only rule turns into nothing, so PostgreSQL aborted the delete ("referential integrity query ... gave unexpected result"). The tests didn't catch it because they built tables without the rule. Migration `0006` drops that foreign key, so audit entries keep the deleted session's id. The PostgreSQL test run now installs the same append-only rules as production.
+- Validation errors raised by custom field checks (e.g. a client name of one character) returned 500 instead of 422, because the error details weren't JSON-serialisable.
+
 ## 2.6.0 — 2026-12-02
 
 ### Added

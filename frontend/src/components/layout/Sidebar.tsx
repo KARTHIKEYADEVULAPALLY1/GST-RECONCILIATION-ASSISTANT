@@ -15,6 +15,7 @@ import {
   KeyRound,
   Briefcase,
   Inbox,
+  Archive,
 } from 'lucide-react';
 import ChangePasswordModal from './ChangePasswordModal';
 import { useAuthStore } from '../../store/authStore';
@@ -114,6 +115,21 @@ export default function Sidebar() {
               >
                 <Users className="w-4 h-4 shrink-0" />
                 <span>Team</span>
+              </NavLink>
+            )}
+
+            {isAdmin && (
+              <NavLink
+                to="/retention"
+                className={({ isActive }) =>
+                  clsx(
+                    'flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors',
+                    isActive ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  )
+                }
+              >
+                <Archive className="w-4 h-4 shrink-0" />
+                <span>Data retention</span>
               </NavLink>
             )}
           </nav>

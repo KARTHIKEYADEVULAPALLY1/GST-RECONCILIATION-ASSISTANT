@@ -9,13 +9,25 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 logger = logging.getLogger(__name__)
 
 
+def _json_safe_errors(errors) -> list[dict]:
+    """Pydantic puts the raised exception object in ``ctx`` for custom validators; it isn't
+    JSON-serialisable, so render every ``ctx`` value as text."""
+    safe = []
+    for error in errors:
+        error = dict(error)
+        if isinstance(error.get("ctx"), dict):
+            error["ctx"] = {k: v if isinstance(v, (str, int, float, bool, type(None))) else str(v) for k, v in error["ctx"].items()}
+        safe.append(error)
+    return safe
+
+
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     """Handle 422 RequestValidationError with structured JSON payload."""
     return JSONResponse(
         status_code=422,
         content={
             "detail": "Validation error",
-            "errors": exc.errors(),
+            "errors": _json_safe_errors(exc.errors()),
         },
     )
 

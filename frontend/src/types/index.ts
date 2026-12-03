@@ -58,6 +58,55 @@ export interface Client {
   created_at: string;
   session_count: number;
   latest_period: string | null;
+  retention_months?: number;
+}
+
+// Data retention (Admin)
+export interface RetentionSessionItem {
+  session_id: string;
+  session_name: string;
+  client_id: string;
+  client_name: string;
+  client_gstin: string | null;
+  period_month: number;
+  period_year: number;
+  status: SessionStatus;
+  retention_months: number;
+  expiry_date: string;
+  expired: boolean;
+  deletable: boolean;
+  pr_records: number;
+  gstr2b_records: number;
+  match_results: number;
+  legal_hold: boolean;
+  legal_hold_reason: string | null;
+  legal_hold_at: string | null;
+}
+
+export interface RetentionClient {
+  id: string;
+  name: string;
+  gstin: string | null;
+  is_active: boolean;
+  retention_months: number;
+}
+
+export interface RetentionOverview {
+  today: string;
+  warning_days: number;
+  auto_delete_expired: boolean;
+  default_retention_months: number;
+  expired: RetentionSessionItem[];
+  expiring: RetentionSessionItem[];
+  clients: RetentionClient[];
+}
+
+export interface DeletionResult {
+  sessions: number;
+  pr_records: number;
+  gstr2b_records: number;
+  match_results: number;
+  records: number;
 }
 
 export interface ReconciliationSession {
@@ -77,6 +126,8 @@ export interface ReconciliationSession {
   completed_at?: string | null;
   created_at: string;
   created_by: string;
+  legal_hold?: boolean;
+  legal_hold_reason?: string | null;
 }
 
 export interface PRRecordSummary {

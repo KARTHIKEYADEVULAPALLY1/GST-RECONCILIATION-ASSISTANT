@@ -15,6 +15,7 @@ const AuditLogPage = lazy(() => import('./pages/AuditLogPage'));
 const TeamPage = lazy(() => import('./pages/TeamPage'));
 const ClientsPage = lazy(() => import('./pages/ClientsPage'));
 const ImsPage = lazy(() => import('./pages/ImsPage'));
+const RetentionPage = lazy(() => import('./pages/RetentionPage'));
 
 function PageFallback() {
   return (
@@ -60,6 +61,7 @@ export default function App() {
             <Route path="sessions/:sessionId/ims" element={<ImsPage />} />
             <Route path="team" element={<TeamPage />} />
             <Route path="clients" element={<ClientsPage />} />
+            <Route path="retention" element={<RetentionPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>

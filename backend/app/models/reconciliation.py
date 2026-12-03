@@ -19,6 +19,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -128,6 +129,13 @@ class ReconciliationSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     gstr2b_import_errors: Mapped[list[dict[str, Any]] | None] = mapped_column(
         JSONB().with_variant(JSON, "sqlite"), nullable=True
     )
+    # Legal hold: a held session is never deleted, manually or by the retention job.
+    legal_hold: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    legal_hold_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    legal_hold_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    legal_hold_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("client_id", "period_month", "period_year", name="uq_session_client_period"),
@@ -148,7 +156,7 @@ class ReconciliationSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     @property
     def client_gstin(self) -> str | None:
         return self.client.gstin if self.client is not None else None
-    creator: Mapped["User"] = relationship("User")
+    creator: Mapped["User"] = relationship("User", foreign_keys=[created_by])
     pr_records: Mapped[list["PRRecord"]] = relationship(
         "PRRecord",
         back_populates="session",

@@ -12,6 +12,7 @@ import openpyxl
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import settings
@@ -22,6 +23,11 @@ from app.models.tenant import Tenant
 from app.models.user import User, UserRole
 from app.services import email as email_service
 from app.services.login_throttle import login_throttle, reset_throttle, signup_throttle
+
+AUDIT_IMMUTABILITY_RULES = (
+    "CREATE OR REPLACE RULE audit_logs_no_update AS ON UPDATE TO audit_logs DO INSTEAD NOTHING",
+    "CREATE OR REPLACE RULE audit_logs_no_delete AS ON DELETE TO audit_logs DO INSTEAD NOTHING",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +51,10 @@ async def db_session(tmp_path):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
+        if "sqlite" not in url:
+            # Same append-only rules as migration 0001, so PostgreSQL runs match production.
+            for statement in AUDIT_IMMUTABILITY_RULES:
+                await conn.execute(text(statement))
 
     session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
     async with session_factory() as session:
