@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-APP_VERSION = "2.7.1"
+APP_VERSION = "2.8.0"
 
 DEFAULT_SECRET_KEY = "change-this-in-production-use-32-char-min"
 DEFAULT_DB_PASSWORD = "gst_pass"
@@ -63,6 +63,9 @@ class Settings(BaseSettings):
     PASSWORD_RESET_MAX_PER_HOUR: int = 5
     PASSWORD_RESET_TOKEN_MINUTES: int = 60
     EMAIL_VERIFY_TOKEN_HOURS: int = 48
+    # Used or expired reset / confirmation link records are deleted by the daily retention
+    # job this many days after they were used or expired.
+    AUTH_TOKEN_KEEP_DAYS: int = Field(default=30, ge=1, le=3650)
 
     # ── Email ──
     # Public URL of the web app, used in links inside emails (reset / verify).

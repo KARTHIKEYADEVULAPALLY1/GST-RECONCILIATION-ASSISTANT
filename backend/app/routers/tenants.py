@@ -209,11 +209,19 @@ async def update_user_in_tenant(
             detail="You cannot demote or deactivate your own account",
         )
 
+    if user.anonymised_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This former user's details have been removed; the account can't be changed or reactivated",
+        )
+
     old_values = {"role": user.role.value, "is_active": user.is_active, "full_name": user.full_name}
     if payload.role is not None:
         user.role = UserRole(payload.role)
-    if payload.is_active is not None:
+    if payload.is_active is not None and payload.is_active != user.is_active:
         user.is_active = payload.is_active
+        # The user retention period is counted from the latest deactivation.
+        user.deactivated_at = None if payload.is_active else datetime.now(timezone.utc)
     if payload.full_name is not None:
         user.full_name = payload.full_name.strip()
     new_values = {"role": user.role.value, "is_active": user.is_active, "full_name": user.full_name}

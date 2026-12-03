@@ -172,3 +172,10 @@
 - [x] Admin due-date override per FY (later only, audited); disposal date asked on hold release, kept until max(normal expiry, disposal + 12 months)
 - [x] Expiry basis shown on the Data retention page; held / released-hold list; job output and audit entries include the basis
 - [x] Migration 0007 (tested on PostgreSQL 16 up/down); 226 tests on SQLite and PostgreSQL 16; browser test
+
+## Phase 15: Former users and spent email links (v2.8.0)
+- [x] Deactivation date recorded; firm-level user retention (default 24 months); anonymisation keeps the account row and the audit log
+- [x] Manual removal by Admins (reason, audited, same firm only); automatic removal in the daily job for firms with automatic deletion on
+- [x] Spent reset / confirmation link records deleted after 30 days (`AUTH_TOKEN_KEEP_DAYS`)
+- [x] Data retention page *Former users* section; Team page shows removed accounts
+- [x] Migration 0008 (tested on PostgreSQL 16 with data, up/down); 233 tests on SQLite and PostgreSQL 16; browser test

@@ -57,13 +57,15 @@ Reconciles a client's **Purchase Register (books)** with the **GSTR-2B** stateme
   - The page lists sessions past retention and those expiring in the next 90 days, with row counts and hold status. Selected sessions can be deleted together with all their rows, after a confirmation that names the number of sessions and records.
   - A legal hold (with a reason, e.g. "assessment pending") stops a session from being deleted until it's released. Releasing it asks for the date the proceeding was disposed of, and the session is then kept for at least 12 more months after that date.
   - Optional automatic deletion runs daily for firms that turn it on (off by default), with a dry-run mode.
-  - Every change, hold, release and deletion is audited, and audit entries outlive the data they describe.
+  - Former users: a deactivated account's name and email are removed after the firm's user retention period (default 24 months), or earlier by an Administrator (e.g. on an erasure request). Their reviews and sign-offs stay traceable through the account id and the audit log.
+  - Spent password-reset and email-confirmation link records are deleted 30 days after use or expiry.
+  - Every change, hold, release, deletion and removal is audited, and audit entries outlive the data they describe.
 - **Append-only audit trail.** Uploads, matching runs, reviews, links, sign-off and re-open, deletions and report downloads are all logged with user, time and IP. A PostgreSQL rule rejects updates and deletes on the audit table.
 - **Multi-tenant role-based access control.** Every query is scoped to the tenant.
 
 | Role | Can do |
 |---|---|
-| **Admin** | Everything a Reviewer can, plus manage users (create, change role, deactivate), force sign-off, re-open completed sessions, delete draft sessions, and manage data retention (retention periods, legal holds, deleting expired sessions). |
+| **Admin** | Everything a Reviewer can, plus manage users (create, change role, deactivate), force sign-off, re-open completed sessions, delete draft sessions, and manage data retention (retention periods, legal holds, deleting expired sessions, removing former users' details). |
 | **Reviewer** | Create sessions, upload files, run matching, accept/reject/undo, manually link, sign off. |
 | **Viewer** | Read only: dashboards, results, the session audit trail and report downloads. |
 

@@ -1,14 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, Clock, Info, Lock, Trash2, Unlock, AlertTriangle, X } from 'lucide-react';
+import { Archive, Clock, Info, Lock, Trash2, Unlock, AlertTriangle, UserX, X } from 'lucide-react';
 import clsx from 'clsx';
 import { extractErrorMessage, retentionApi } from '../api/client';
 import { useAuthStore } from '../store/authStore';
 import { useToast } from '../components/ui/Toast';
 import { clientKeys, reconciliationKeys } from '../hooks/useReconciliation';
 import { formatDate, formatMonthName, formatNumber } from '../utils/format';
-import type { DueDateItem, RetentionClient, RetentionSessionItem } from '../types';
+import type { DueDateItem, FormerUserItem, RetentionClient, RetentionSessionItem } from '../types';
 
 function message(err: unknown) {
   return extractErrorMessage(err).message.replace(/^\[HTTP \d+\]\s*/, '');
@@ -16,7 +16,8 @@ function message(err: unknown) {
 
 const period = (i: RetentionSessionItem) => `${formatMonthName(i.period_month)} ${i.period_year}`;
 const records = (i: RetentionSessionItem) => i.pr_records + i.gstr2b_records + i.match_results;
-const years = (months: number) => (months % 12 === 0 ? `${months / 12} years` : `${months} months`);
+const years = (months: number) =>
+  months === 12 ? '1 year' : months % 12 === 0 ? `${months / 12} years` : months === 1 ? '1 month' : `${months} months`;
 
 const btn = 'px-2.5 py-1 text-xs font-semibold rounded-md border disabled:opacity-50';
 
@@ -162,6 +163,24 @@ function DueDateRow({ item, onSave, busy }: { item: DueDateItem; onSave: (dueDat
   );
 }
 
+function UserRetentionSetting({ months, onSave, busy }: { months: number; onSave: (months: number) => void; busy: boolean }) {
+  const [value, setValue] = useState(String(months));
+  const n = Number(value);
+  const valid = Number.isInteger(n) && n >= 1 && n <= 120;
+  return (
+    <div className="flex items-center gap-2">
+      <label htmlFor="user-retention" className="text-xs font-semibold text-gray-700">Keep former users' details for</label>
+      <input id="user-retention" type="number" min={1} max={120} step={1} value={value} onChange={(e) => setValue(e.target.value)}
+        className="w-20 px-2 py-1 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500" />
+      <span className="text-xs text-gray-500">months after deactivation{valid ? ` (${years(n)})` : ''}</span>
+      <button type="button" disabled={!valid || n === months || busy} onClick={() => onSave(n)}
+        className={clsx(btn, 'text-white bg-blue-600 border-blue-600 hover:bg-blue-700')}>
+        Save
+      </button>
+    </div>
+  );
+}
+
 function ClientRetentionRow({ client, onSave, busy }: { client: RetentionClient; onSave: (months: number) => void; busy: boolean }) {
   const [value, setValue] = useState(String(client.retention_months));
   const months = Number(value);
@@ -203,6 +222,8 @@ export default function RetentionPage() {
   const [holdFor, setHoldFor] = useState<RetentionSessionItem | null>(null);
   const [holdReason, setHoldReason] = useState('');
   const [releaseFor, setReleaseFor] = useState<RetentionSessionItem | null>(null);
+  const [removeUser, setRemoveUser] = useState<FormerUserItem | null>(null);
+  const [removeReason, setRemoveReason] = useState('');
   const [disposalDate, setDisposalDate] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteReason, setDeleteReason] = useState('Retention period ended');
@@ -259,6 +280,24 @@ export default function RetentionPage() {
     },
     onError: onError('Could not save'),
   });
+  const userRetention = useMutation({
+    mutationFn: (months: number) => retentionApi.setUserRetention(months),
+    onSuccess: (o) => {
+      success(`Former users' details are kept for ${years(o.user_retention_months)} after deactivation.`, 'Saved');
+      refresh();
+    },
+    onError: onError('Could not save'),
+  });
+  const anonymise = useMutation({
+    mutationFn: (args: { id: string; reason: string }) => retentionApi.anonymiseUser(args.id, args.reason),
+    onSuccess: () => {
+      success("The former user's name and email have been removed. The audit log keeps a record.", 'Details removed');
+      setRemoveUser(null);
+      refresh();
+      queryClient.invalidateQueries({ queryKey: ['team'] });
+    },
+    onError: onError('Nothing was removed'),
+  });
   const remove = useMutation({
     mutationFn: (args: { ids: string[]; reason: string }) => retentionApi.remove(args.ids, args.reason),
     onSuccess: (r) => {
@@ -273,7 +312,7 @@ export default function RetentionPage() {
   const expired = useMemo(() => data?.expired ?? [], [data]);
   const chosen = expired.filter((i) => selected.has(i.session_id) && i.deletable);
   const chosenRecords = chosen.reduce((sum, i) => sum + records(i), 0);
-  const busy = hold.isPending || release.isPending || remove.isPending || dueDate.isPending;
+  const busy = hold.isPending || release.isPending || remove.isPending || dueDate.isPending || anonymise.isPending;
   const openRelease = (i: RetentionSessionItem) => { setReleaseFor(i); setDisposalDate(''); };
 
   if (!isAdmin) return <Navigate to="/dashboard" replace />;
@@ -308,8 +347,8 @@ export default function RetentionPage() {
             <div>
               <h3 className="text-sm font-bold text-gray-900">Automatic deletion</h3>
               <p className="text-xs text-gray-500 mt-0.5 max-w-2xl">
-                When on, a daily job deletes sessions that are past retention and not on legal hold, and records each
-                deletion in the audit log. Your server administrator must schedule the job (see the deployment guide).
+                When on, a daily job deletes sessions that are past retention and not on legal hold, removes the details of
+                former users past their retention period, and records each one in the audit log. Your server administrator must schedule the job (see the deployment guide).
               </p>
             </div>
             <label className="inline-flex items-center gap-2 text-sm font-semibold text-gray-800 cursor-pointer whitespace-nowrap">
@@ -425,6 +464,64 @@ export default function RetentionPage() {
               </tbody>
             </table>
           </div>
+
+          {/* Former users */}
+          <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
+            <div className="px-5 py-3 border-b border-gray-200 space-y-2">
+              <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                <UserX className="w-4 h-4 text-gray-600" /> Former users ({data.former_users.length})
+              </h3>
+              <p className="text-[11px] text-gray-500 flex items-start gap-1.5">
+                <Info className="w-3.5 h-3.5 shrink-0 mt-px" />
+                Deactivated accounts are kept so their reviews and sign-offs stay traceable. When the period ends, the name and
+                email are replaced and the account can no longer be used; the audit log keeps its record of what they did.
+                You can remove a person's details earlier, for example on an erasure request. Spent password-reset and
+                confirmation links are deleted automatically {data.auth_link_keep_days} days after use or expiry.
+              </p>
+              <UserRetentionSetting key={data.user_retention_months} months={data.user_retention_months}
+                busy={userRetention.isPending} onSave={(m) => userRetention.mutate(m)} />
+            </div>
+            {data.former_users.length === 0 ? (
+              <p className="p-5 text-xs text-gray-500">No deactivated accounts with details still held.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="min-w-full text-sm">
+                  <thead className="text-left text-[11px] uppercase tracking-wider text-gray-500 bg-gray-50">
+                    <tr>
+                      <th className="px-4 py-2">Name</th>
+                      <th className="px-4 py-2">Role</th>
+                      <th className="px-4 py-2">Deactivated</th>
+                      <th className="px-4 py-2">Details kept until</th>
+                      <th className="px-4 py-2"></th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {data.former_users.map((u) => (
+                      <tr key={u.user_id}>
+                        <td className="px-4 py-2.5">
+                          <div className="font-medium text-gray-900">{u.full_name}</div>
+                          <div className="text-[11px] text-gray-500">{u.email}</div>
+                        </td>
+                        <td className="px-4 py-2.5 text-gray-700 capitalize">{u.role}</td>
+                        <td className="px-4 py-2.5 text-gray-700">{formatDate(u.deactivated_on)}</td>
+                        <td className="px-4 py-2.5 text-gray-700">
+                          {formatDate(u.remove_after)}
+                          {u.due && <span className="ml-2 text-[10px] font-semibold text-red-700 bg-red-50 px-1.5 py-0.5 rounded">Due</span>}
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          <button type="button" disabled={busy}
+                            onClick={() => { setRemoveUser(u); setRemoveReason(u.due ? 'User retention period ended' : ''); }}
+                            className={clsx(btn, 'text-red-700 border-red-300 bg-white hover:bg-red-50')}>
+                            Remove details
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </>
       )}
 
@@ -478,6 +575,33 @@ export default function RetentionPage() {
               <button type="submit" disabled={release.isPending || !disposalDate || (!!data && disposalDate > data.today)}
                 className={clsx(btn, 'text-white bg-blue-600 border-blue-600 hover:bg-blue-700')}>
                 {release.isPending ? 'Saving…' : 'Release hold'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {removeUser && (
+        <Modal title="Remove a former user's details" onClose={() => setRemoveUser(null)}>
+          <form onSubmit={(e) => { e.preventDefault(); anonymise.mutate({ id: removeUser.user_id, reason: removeReason }); }}>
+            <div className="p-5 space-y-3 text-sm">
+              <p className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">
+                Replace the name and email of <strong>{removeUser.full_name}</strong> ({removeUser.email}) with
+                "Former user", and make the account permanently unusable? It can't be reactivated or undone, except by
+                restoring a database backup. Their reviews and sign-offs stay, and the audit log keeps its record.
+              </p>
+              <div>
+                <label htmlFor="remove-reason" className="text-xs font-semibold text-gray-700 block mb-1">Reason (recorded in the audit log)</label>
+                <input id="remove-reason" required minLength={3} maxLength={500} autoFocus value={removeReason}
+                  onChange={(e) => setRemoveReason(e.target.value)} placeholder="e.g. Erasure request received on 3 Dec 2026"
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+              </div>
+            </div>
+            <div className="px-5 py-3 bg-gray-50 border-t border-gray-200 flex justify-end gap-2">
+              <button type="button" onClick={() => setRemoveUser(null)} className={clsx(btn, 'text-gray-700 border-gray-300 bg-white')}>Cancel</button>
+              <button type="submit" disabled={anonymise.isPending || removeReason.trim().length < 3}
+                className={clsx(btn, 'text-white bg-red-600 border-red-600 hover:bg-red-700')}>
+                {anonymise.isPending ? 'Removing…' : 'Remove details'}
               </button>
             </div>
           </form>

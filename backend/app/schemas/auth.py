@@ -100,11 +100,14 @@ class UserResponse(BaseModel):
 
     id: UUID
     tenant_id: UUID
-    email: EmailStr
+    # Plain str: an anonymised account's placeholder address uses the reserved .invalid domain.
+    email: str
     full_name: str
     role: str
     is_active: bool
     created_at: datetime
+    deactivated_at: datetime | None = None
+    anonymised_at: datetime | None = None
 
 
 class TenantCreate(BaseModel):

@@ -45,6 +45,7 @@ class AuditAction(str, enum.Enum):
     LEGAL_HOLD_SET = "legal_hold_set"
     LEGAL_HOLD_RELEASED = "legal_hold_released"
     RETENTION_DELETED = "retention_deleted"
+    USER_ANONYMISED = "user_anonymised"
 
 
 class AuditLog(UUIDPrimaryKeyMixin, Base):

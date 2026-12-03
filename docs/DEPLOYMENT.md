@@ -166,9 +166,18 @@ Administrators set how long each client's data is kept, place legal holds and de
 | 2019-20 | 31 Dec 2020 | 31 Mar 2021 | SCC Online, 1 Mar 2021 (https://www.scconline.com/post/2021/03/01/due-date-for-furnishing-of-gstr-9-and-gstr-9c-for-the-financial-year-2019-20-extended-further-to-31-03-2021/) |
 | 2020-21 | 31 Dec 2021 | 28 Feb 2022 | Taxmann (https://www.taxmann.com/post/blog/cbic-extended-due-date-of-gstr-9-and-gstr-9c-for-fy-2020-21-to-february-28th-2022/) |
 
-These are secondary sources and some disagree. Confirm each date against the CBIC notification (https://cbic-gst.gov.in) before entering it, and keep a note of the notification number. Later years have also been extended for some states or taxpayers; enter those dates too if they apply to your clients. Optionally, a firm can turn on **automatic deletion** there. The `retention` service in `docker-compose.prod.yml` then runs the job once a day (`RETENTION_INTERVAL_HOURS`, default 24). It deletes sessions that are past retention and not on legal hold, only for firms that turned the setting on, and writes an audit entry for each.
+These are secondary sources and some disagree. Confirm each date against the CBIC notification (https://cbic-gst.gov.in) before entering it, and keep a note of the notification number. Later years have also been extended for some states or taxpayers; enter those dates too if they apply to your clients.
 
-Automatic deletion is off for every firm until an Administrator turns it on, so running the service changes nothing by itself.
+**Former users.** When an Administrator deactivates an account on the Team page, the date is recorded. After the firm's user retention period (default 24 months, set under *Former users* on the Data retention page), the person's name and email are replaced with "Former user", the password stops working and their email-link records are deleted. The account itself stays, so their reviews and sign-offs remain traceable, and it can't be reactivated. An Administrator can also do this earlier from the same page, for example on an erasure request.
+
+**Spent email links.** Password-reset and email-confirmation link records are deleted 30 days after they were used or expired (`AUTH_TOKEN_KEEP_DAYS` in `.env`).
+
+**The daily job.** The `retention` service in `docker-compose.prod.yml` runs `scripts/retention_job.py` once a day (`RETENTION_INTERVAL_HOURS`, default 24). It:
+
+- always deletes spent email-link records (for every firm);
+- for firms that turned on **automatic deletion** on the Data retention page, deletes sessions that are past retention and not on legal hold, and removes the details of former users past their retention period, writing one audit entry for each.
+
+Automatic deletion is off for every firm until an Administrator turns it on, so apart from the spent links, running the service changes nothing by itself.
 
 See what the job would delete, without changing anything:
 
@@ -187,7 +196,7 @@ docker compose -f docker-compose.prod.yml -f docker-compose.https.yml logs reten
 - Linux (`crontab -e`): `15 2 * * * cd /opt/gst/backend && /opt/gst/venv/bin/python scripts/retention_job.py >> /var/log/gst-retention.log 2>&1`
 - Windows (admin PowerShell): `schtasks /Create /SC DAILY /ST 02:15 /TN "GST retention" /TR "C:\gst\venv\Scripts\python.exe C:\gst\backend\scripts\retention_job.py"`
 
-Deleted sessions stay in database backups until those age out (14 days by default), so a mistaken deletion can be recovered by a restore within that time.
+Deleted sessions and removed user details stay in database backups until those age out (14 days by default), so a mistake can be recovered by a restore within that time.
 
 ## 7. Error monitoring (optional)
 
@@ -218,5 +227,6 @@ Database migrations run automatically when the backend starts. Read `CHANGELOG.m
 - [ ] The server's own updates are applied (`unattended-upgrades` on Ubuntu/Debian, or Windows Update)
 - [ ] Each client's retention period is set, and periods under assessment or appeal are on legal hold
 - [ ] Extended annual return due dates are entered for FY 2017-18 to 2020-21 (and any later year that was extended), checked against the CBIC notifications
+- [ ] The user retention period suits your firm (Data retention page, *Former users*)
 - [ ] If automatic deletion is on: `--dry-run` lists what you expect
 - [ ] `docs/PRIVACY.md` has been completed and reviewed by a lawyer

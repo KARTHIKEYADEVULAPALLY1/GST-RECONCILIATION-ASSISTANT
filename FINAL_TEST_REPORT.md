@@ -1,4 +1,4 @@
-# GST Reconciliation Assistant — Test Report (v2.7.1)
+# GST Reconciliation Assistant — Test Report (v2.8.0)
 
 **Date:** 3 December 2026 · **Environment:** Linux, Python 3.13 (CI: 3.12), Node.js 22, PostgreSQL 16, Docker Engine 29
 
@@ -19,9 +19,10 @@
 | `test_ims.py` — recommendation rules (engine, review decisions, manual links, reverse charge, carry-forward, overrides, warnings), Section 16(4) deadlines, carry-forward status, April→May→June flow (found / still missing / settled), overrides (roles, audit, clear), Excel export, tenant scope, locked session | 17 | ✅ | ✅ |
 | `test_account_security.py` — generic forgot-password reply, reset flow (single use, signs out older tokens, new password works), link replacement and expiry, hash-only storage, throttle, inactive users, one link per firm, change-password token rotation, sign-up confirmation and resend, Admin-added users confirmed, real SMTP delivery (aiosmtpd), Sentry off without DSN and private settings when on | 8 | ✅ | ✅ |
 | `test_retention.py` — Section 36 expiry: all twelve months of a financial year expire together, April vs March boundary, leap years (29 Feb due dates and disposal dates), expiry basis text; due-date override only later (earlier refused, equal not audited, later audited once, then not before the override), tenant-scoped, changes expiry and blocks deletion; hold release needs a disposal date (missing 422, future 400), keeps the session until disposal + 12 months (manual delete refused, job skips it, dry run and job delete it the day after), never shortened by a later release; automatic deletion uses overrides; past retention only after the expiry day; overview (past / expiring in 90 days, row counts, hold status); held, not-yet-expired and reason-less deletions refused; deletion removes all rows and keeps earlier audit entries; draft delete respects holds; per-client retention; Reviewer/Viewer 403 on every endpoint; other firm 404 (including mixed requests); automatic deletion off by default, dry run changes nothing, holds and inactive firms skipped; exactly one audit entry per change, hold, release and deletion; custom validation errors give 422 | 21 | ✅ | ✅ |
+| `test_user_retention.py` — removal date from the Indian date of deactivation (month ends, leap years); deactivation starts the clock, reactivation clears it, a role change doesn't restart it; user retention setting (range, audited once, unchanged not audited); manual removal (active account refused, reason required, name/email replaced, old password and email can't sign in, link records deleted, one audit entry without the old name/email, earlier audit entries keep the email, no reactivation/edit/second removal); Reviewer/Viewer 403, other firm 404; daily job off by default, dry run changes nothing, only due users of enabled active firms; spent links deleted after 30 days, live and recent ones kept, dry run counts only | 7 | ✅ | ✅ |
 | `test_api.py` — full end-to-end workflow | 1 | ✅ | ✅ |
 | `test_review_summary.py` — category preservation across reviews | 1 | ✅ | ✅ |
-| **Total** | **226** | **226 passed** | **226 passed** |
+| **Total** | **233** | **233 passed** | **233 passed** |
 
 Other checks:
 
@@ -38,6 +39,9 @@ Other checks:
 | Browser: *Data retention* page with 3 expired and 1 expiring session: place hold (held row can't be selected) → select all (2) → confirmation names 2 sessions and 14 records → delete → only the held session left; client retention 72 → 60 with warning moves a session into past retention; auto-delete turned on after confirm | ✅ 12/12 checks, no console errors |
 | Migration `0007` on PostgreSQL 16 with data (seeded firm and users; an override row present before downgrade): upgrade, `alembic check` clean, downgrade, re-upgrade | ✅ |
 | Browser: *Data retention* with April and May 2018, June 2019 and February 2021: expiry basis shown per row; FY 2019-20 due date: earlier date refused in the form, 31 Mar 2021 saved (marked *Extended*) and June 2019 leaves the 90-day list; hold on April 2018, release asks for the disposal date (not in the future), 15 Jun 2026 → kept until 15 Jun 2027 and listed under *Legal holds and released holds* with the explanation | ✅ 17/17 checks, no console errors |
+| Migration `0008` on PostgreSQL 16 with an active and a deactivated user: deactivated one gets a deactivation date, active one doesn't, firms default to 24 months, `user_anonymised` audit value added; `alembic check` clean; downgrade and re-upgrade | ✅ |
+| `scripts/retention_job.py` with automatic deletion on: dry run lists the spent link and the former user by name; real run deletes the link and anonymises the user (logged by id only); a second run finds nothing | ✅ |
+| Browser: deactivate a team member → listed under *Former users* straight away (kept until +24 months) → period changed to 12 months → *Remove details* (reason required) → gone from the list; Team page shows "Former user", *Details removed*, role locked; old email can't sign in | ✅ 15/15 checks, no console errors |
 | Repeated runs (stability) | ✅ passed ×3, no flaky tests |
 | Dev compose with custom `POSTGRES_HOST_PORT` / `POSTGRES_VOLUME_NAME`: Postgres healthy on the custom port, project-scoped container name | ✅ |
 | Browser: IMS Actions page for May with an April session: carry-forward (found / missing for 1 month, s.16(4) deadline), recommended actions and bases, credit-note warning, override to Reject with note, Excel download | ✅ no console errors |
