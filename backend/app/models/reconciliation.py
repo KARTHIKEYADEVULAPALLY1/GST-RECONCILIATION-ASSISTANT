@@ -136,6 +136,9 @@ class ReconciliationSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     legal_hold_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Date the proceeding behind a released hold was finally disposed of. Section 36: records
+    # are kept for at least one year after that, even when normal retention has ended.
+    hold_disposal_date: Mapped[date | None] = mapped_column(Date, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("client_id", "period_month", "period_year", name="uq_session_client_period"),

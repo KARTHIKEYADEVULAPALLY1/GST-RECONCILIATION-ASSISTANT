@@ -166,3 +166,9 @@
 - [x] Daily job (`scripts/retention_job.py`, `retention` service) with dry run; one audit entry per change / hold / release / deletion
 - [x] Fix: session delete on PostgreSQL blocked by the audit foreign key; 422 for custom validation errors
 - [x] Migration 0006; 221 tests on SQLite and PostgreSQL 16 (with production audit rules); browser test
+
+## Phase 14: Retention follows Section 36 (v2.7.1)
+- [x] Expiry = annual return due date for the financial year (31 December after the FY) + client retention months
+- [x] Admin due-date override per FY (later only, audited); disposal date asked on hold release, kept until max(normal expiry, disposal + 12 months)
+- [x] Expiry basis shown on the Data retention page; held / released-hold list; job output and audit entries include the basis
+- [x] Migration 0007 (tested on PostgreSQL 16 up/down); 226 tests on SQLite and PostgreSQL 16; browser test

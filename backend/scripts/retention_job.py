@@ -41,6 +41,7 @@ async def main(dry_run: bool) -> int:
         for entry in s.deleted:
             rows = entry["pr_records"] + entry["gstr2b_records"] + entry["match_results"]
             print(f"    {verb} {entry['client_name']} {entry['period']} (expired {entry['expiry_date']}, {rows} records)")
+            print(f"      {entry['expiry_basis']}")
     return 0
 
 

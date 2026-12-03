@@ -21,6 +21,7 @@ import type {
   ImsItem,
   RetentionOverview,
   RetentionClient,
+  DueDateItem,
   RetentionSessionItem,
   DeletionResult,
 } from '../types';
@@ -338,8 +339,10 @@ export const retentionApi = {
     request<RetentionClient>(`/api/retention/clients/${clientId}`, { method: 'PATCH', body: JSON.stringify({ retention_months: months }) }),
   hold: (sessionId: string, reason: string) =>
     request<RetentionSessionItem>(`/api/retention/sessions/${sessionId}/hold`, { method: 'POST', body: JSON.stringify({ reason }) }),
-  release: (sessionId: string) =>
-    request<RetentionSessionItem>(`/api/retention/sessions/${sessionId}/release`, { method: 'POST' }),
+  release: (sessionId: string, disposalDate: string) =>
+    request<RetentionSessionItem>(`/api/retention/sessions/${sessionId}/release`, { method: 'POST', body: JSON.stringify({ disposal_date: disposalDate }) }),
+  setDueDate: (fyStart: number, dueDate: string) =>
+    request<DueDateItem>(`/api/retention/due-dates/${fyStart}`, { method: 'PUT', body: JSON.stringify({ due_date: dueDate }) }),
   remove: (sessionIds: string[], reason: string) =>
     request<DeletionResult>('/api/retention/delete', { method: 'POST', body: JSON.stringify({ session_ids: sessionIds, reason }) }),
 };

@@ -25,7 +25,14 @@ class RetentionSessionItem(BaseModel):
     period_year: int
     status: str
     retention_months: int
+    financial_year: str
+    annual_return_due_date: date
+    due_date_extended: bool
+    normal_expiry_date: date
+    hold_disposal_date: date | None
+    disposal_expiry_date: date | None
     expiry_date: date
+    expiry_basis: str
     expired: bool
     deletable: bool
     pr_records: int
@@ -44,6 +51,23 @@ class RetentionClient(BaseModel):
     retention_months: int
 
 
+class DueDateItem(BaseModel):
+    financial_year_start: int
+    financial_year: str
+    statutory_due_date: date
+    due_date: date
+    extended: bool
+    session_count: int
+
+
+class DueDateUpdate(BaseModel):
+    due_date: date
+
+
+class ReleaseHoldRequest(BaseModel):
+    disposal_date: date = Field(description="Date the proceeding was finally disposed of")
+
+
 class RetentionOverview(BaseModel):
     today: date
     warning_days: int
@@ -51,7 +75,9 @@ class RetentionOverview(BaseModel):
     default_retention_months: int
     expired: list[RetentionSessionItem]
     expiring: list[RetentionSessionItem]
+    held: list[RetentionSessionItem]
     clients: list[RetentionClient]
+    due_dates: list[DueDateItem]
 
 
 class RetentionSettingsUpdate(BaseModel):

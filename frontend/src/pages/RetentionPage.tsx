@@ -8,7 +8,7 @@ import { useAuthStore } from '../store/authStore';
 import { useToast } from '../components/ui/Toast';
 import { clientKeys, reconciliationKeys } from '../hooks/useReconciliation';
 import { formatDate, formatMonthName, formatNumber } from '../utils/format';
-import type { RetentionClient, RetentionSessionItem } from '../types';
+import type { DueDateItem, RetentionClient, RetentionSessionItem } from '../types';
 
 function message(err: unknown) {
   return extractErrorMessage(err).message.replace(/^\[HTTP \d+\]\s*/, '');
@@ -94,7 +94,10 @@ function SessionTable({
               <td className="px-4 py-2.5 text-gray-700">{period(i)}</td>
               <td className="px-4 py-2.5 text-gray-700">
                 {formatDate(i.expiry_date)}
-                <div className="text-[11px] text-gray-400">kept {years(i.retention_months)}</div>
+                <div className="text-[11px] text-gray-500 max-w-[18rem]">{i.expiry_basis}</div>
+                {i.hold_disposal_date && (
+                  <div className="text-[11px] text-amber-800">Hold released; proceeding disposed of {formatDate(i.hold_disposal_date)}</div>
+                )}
               </td>
               <td className="px-4 py-2.5 text-right tabular-nums">{formatNumber(i.pr_records)}</td>
               <td className="px-4 py-2.5 text-right tabular-nums">{formatNumber(i.gstr2b_records)}</td>
@@ -127,6 +130,35 @@ function SessionTable({
         </tbody>
       </table>
     </div>
+  );
+}
+
+function DueDateRow({ item, onSave, busy }: { item: DueDateItem; onSave: (dueDate: string) => void; busy: boolean }) {
+  const [value, setValue] = useState(item.due_date);
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(value) && value >= item.due_date;
+  const changed = valid && value !== item.due_date;
+  return (
+    <tr>
+      <td className="px-4 py-2.5 font-medium text-gray-900 whitespace-nowrap">FY {item.financial_year}</td>
+      <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">{formatDate(item.statutory_due_date)}</td>
+      <td className="px-4 py-2.5">
+        <div className="flex items-center gap-2">
+          <input type="date" min={item.due_date} value={value} aria-label={`Annual return due date for FY ${item.financial_year}`}
+            onChange={(e) => setValue(e.target.value)}
+            className="px-2 py-1 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          <button type="button" disabled={!changed || busy}
+            onClick={() => {
+              if (window.confirm(`Set the FY ${item.financial_year} annual return due date to ${formatDate(value)}? It can only be moved later afterwards, not back.`)) onSave(value);
+            }}
+            className={clsx(btn, 'text-white bg-blue-600 border-blue-600 hover:bg-blue-700')}>
+            Save
+          </button>
+          {item.extended && <span className="text-[11px] font-semibold text-blue-700">Extended</span>}
+        </div>
+        {value && !valid && <p className="text-[11px] text-red-700 mt-1">Can only be moved later than {formatDate(item.due_date)}.</p>}
+      </td>
+      <td className="px-4 py-2.5 text-right tabular-nums text-gray-600">{formatNumber(item.session_count)}</td>
+    </tr>
   );
 }
 
@@ -170,6 +202,8 @@ export default function RetentionPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [holdFor, setHoldFor] = useState<RetentionSessionItem | null>(null);
   const [holdReason, setHoldReason] = useState('');
+  const [releaseFor, setReleaseFor] = useState<RetentionSessionItem | null>(null);
+  const [disposalDate, setDisposalDate] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteReason, setDeleteReason] = useState('Retention period ended');
 
@@ -191,7 +225,7 @@ export default function RetentionPage() {
   const clientRetention = useMutation({
     mutationFn: (args: { id: string; months: number }) => retentionApi.setClientRetention(args.id, args.months),
     onSuccess: (c) => {
-      success(`${c.name}: data kept for ${years(c.retention_months)} after each tax period.`, 'Retention updated');
+      success(`${c.name}: data kept for ${years(c.retention_months)} after each annual return's due date.`, 'Retention updated');
       refresh();
     },
     onError: onError('Could not save'),
@@ -208,12 +242,22 @@ export default function RetentionPage() {
     onError: onError('Could not place hold'),
   });
   const release = useMutation({
-    mutationFn: (id: string) => retentionApi.release(id),
+    mutationFn: (args: { id: string; disposalDate: string }) => retentionApi.release(args.id, args.disposalDate),
     onSuccess: (i) => {
-      success(`${i.client_name} ${period(i)}`, 'Legal hold released');
+      success(`${i.client_name} ${period(i)}: kept until ${formatDate(i.expiry_date)}.`, 'Legal hold released');
+      setReleaseFor(null);
+      setDisposalDate('');
       refresh();
     },
     onError: onError('Could not release hold'),
+  });
+  const dueDate = useMutation({
+    mutationFn: (args: { fy: number; date: string }) => retentionApi.setDueDate(args.fy, args.date),
+    onSuccess: (d) => {
+      success(`FY ${d.financial_year}: annual return due ${formatDate(d.due_date)}. Expiry dates have been recalculated.`, 'Due date saved');
+      refresh();
+    },
+    onError: onError('Could not save'),
   });
   const remove = useMutation({
     mutationFn: (args: { ids: string[]; reason: string }) => retentionApi.remove(args.ids, args.reason),
@@ -229,7 +273,8 @@ export default function RetentionPage() {
   const expired = useMemo(() => data?.expired ?? [], [data]);
   const chosen = expired.filter((i) => selected.has(i.session_id) && i.deletable);
   const chosenRecords = chosen.reduce((sum, i) => sum + records(i), 0);
-  const busy = hold.isPending || release.isPending || remove.isPending;
+  const busy = hold.isPending || release.isPending || remove.isPending || dueDate.isPending;
+  const openRelease = (i: RetentionSessionItem) => { setReleaseFor(i); setDisposalDate(''); };
 
   if (!isAdmin) return <Navigate to="/dashboard" replace />;
 
@@ -247,7 +292,9 @@ export default function RetentionPage() {
           <Archive className="w-5 h-5 text-blue-600" /> Data retention
         </h2>
         <p className="text-xs text-gray-500 mt-0.5">
-          A session is past retention when the end of its tax period plus the client's retention period has passed.
+          Following Section 36 of the CGST Act, a session is kept for the client's retention period (default 72 months)
+          from the due date of the annual return for its financial year (31 December after the year ends, unless extended),
+          and at least 12 months after any proceeding about it is disposed of.
           {data && <> Today: {formatDate(data.today)}.</>}
         </p>
       </div>
@@ -291,7 +338,7 @@ export default function RetentionPage() {
               <p className="p-5 text-xs text-gray-500">No sessions are past their retention period.</p>
             ) : (
               <SessionTable items={expired} selectable selected={selected} onToggle={toggle} onToggleAll={toggleAll}
-                onHold={(i) => setHoldFor(i)} onRelease={(i) => release.mutate(i.session_id)} busy={busy} />
+                onHold={(i) => setHoldFor(i)} onRelease={openRelease} busy={busy} />
             )}
           </div>
 
@@ -306,7 +353,56 @@ export default function RetentionPage() {
               <p className="p-5 text-xs text-gray-500">Nothing expires in the next {data.warning_days} days.</p>
             ) : (
               <SessionTable items={data.expiring} selectable={false} selected={selected} onToggle={toggle} onToggleAll={toggleAll}
-                onHold={(i) => setHoldFor(i)} onRelease={(i) => release.mutate(i.session_id)} busy={busy} />
+                onHold={(i) => setHoldFor(i)} onRelease={openRelease} busy={busy} />
+            )}
+          </div>
+
+          {/* Held, or kept after a proceeding */}
+          {data.held.length > 0 && (
+            <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
+              <div className="px-5 py-3 border-b border-gray-200">
+                <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-amber-600" /> Legal holds and released holds ({data.held.length})
+                </h3>
+                <p className="text-[11px] text-gray-500 mt-0.5">Sessions not due to expire in the next {data.warning_days} days that are on legal hold, or were kept after a proceeding was disposed of.</p>
+              </div>
+              <SessionTable items={data.held} selectable={false} selected={selected} onToggle={toggle} onToggleAll={toggleAll}
+                onHold={(i) => setHoldFor(i)} onRelease={openRelease} busy={busy} />
+            </div>
+          )}
+
+          {/* Annual return due dates */}
+          <div className="bg-white rounded-xl border border-gray-200 shadow-xs overflow-hidden">
+            <div className="px-5 py-3 border-b border-gray-200">
+              <h3 className="text-sm font-bold text-gray-900">Annual return due dates</h3>
+              <p className="text-[11px] text-gray-500 mt-0.5 flex items-start gap-1.5">
+                <Info className="w-3.5 h-3.5 shrink-0 mt-px" />
+                Retention is counted from these dates. The statutory date is 31 December after the financial year. When the
+                government extended it, enter the extended date from the CBIC notification. A date can only be moved later,
+                and every change is recorded in the audit log.
+              </p>
+            </div>
+            {data.due_dates.length === 0 ? (
+              <p className="p-5 text-xs text-gray-500">No sessions yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="min-w-full text-sm">
+                  <thead className="text-left text-[11px] uppercase tracking-wider text-gray-500 bg-gray-50">
+                    <tr>
+                      <th className="px-4 py-2">Financial year</th>
+                      <th className="px-4 py-2">Statutory due date</th>
+                      <th className="px-4 py-2">Due date used</th>
+                      <th className="px-4 py-2 text-right">Sessions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {data.due_dates.map((d) => (
+                      <DueDateRow key={`${d.financial_year_start}-${d.due_date}`} item={d} busy={busy}
+                        onSave={(date) => dueDate.mutate({ fy: d.financial_year_start, date })} />
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
 
@@ -316,8 +412,8 @@ export default function RetentionPage() {
               <h3 className="text-sm font-bold text-gray-900">Retention period per client</h3>
               <p className="text-[11px] text-gray-500 mt-0.5 flex items-start gap-1.5">
                 <Info className="w-3.5 h-3.5 shrink-0 mt-px" />
-                Default {data.default_retention_months} months, counted from the end of each tax period. Check the period with your
-                legal adviser: Section 36 of the CGST Act counts 72 months from the due date of the annual return, which is later.
+                Default {data.default_retention_months} months, counted from the due date of the annual return for each
+                financial year, as Section 36 of the CGST Act requires. Check any shorter period with your legal adviser.
               </p>
             </div>
             <table className="min-w-full text-sm">
@@ -352,6 +448,36 @@ export default function RetentionPage() {
               <button type="submit" disabled={hold.isPending || holdReason.trim().length < 3}
                 className={clsx(btn, 'text-white bg-amber-600 border-amber-600 hover:bg-amber-700')}>
                 {hold.isPending ? 'Saving…' : 'Place hold'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {releaseFor && (
+        <Modal title="Release legal hold" onClose={() => setReleaseFor(null)}>
+          <form onSubmit={(e) => { e.preventDefault(); release.mutate({ id: releaseFor.session_id, disposalDate }); }}>
+            <div className="p-5 space-y-3 text-sm">
+              <p className="text-gray-700">
+                <span className="font-semibold">{releaseFor.client_name}, {period(releaseFor)}</span>. Section 36 requires the
+                records to be kept for at least 12 months after the appeal, revision or other proceeding is finally disposed of.
+              </p>
+              <div>
+                <label htmlFor="disposal-date" className="text-xs font-semibold text-gray-700 block mb-1">Date the proceeding was disposed of</label>
+                <input id="disposal-date" type="date" required max={data?.today} autoFocus value={disposalDate}
+                  onChange={(e) => setDisposalDate(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                <p className="text-[11px] text-gray-500 mt-1">
+                  The session won't be deleted before its normal expiry ({formatDate(releaseFor.normal_expiry_date)}) or 12 months
+                  after this date, whichever is later.
+                </p>
+              </div>
+            </div>
+            <div className="px-5 py-3 bg-gray-50 border-t border-gray-200 flex justify-end gap-2">
+              <button type="button" onClick={() => setReleaseFor(null)} className={clsx(btn, 'text-gray-700 border-gray-300 bg-white')}>Cancel</button>
+              <button type="submit" disabled={release.isPending || !disposalDate || (!!data && disposalDate > data.today)}
+                className={clsx(btn, 'text-white bg-blue-600 border-blue-600 hover:bg-blue-700')}>
+                {release.isPending ? 'Saving…' : 'Release hold'}
               </button>
             </div>
           </form>

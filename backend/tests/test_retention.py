@@ -10,7 +10,16 @@ from app.models.reconciliation import GSTR2BRecord, MatchResult, PRRecord, Recon
 from app.models.tenant import Tenant
 from app.models.user import UserRole
 from app.routers import retention as retention_router
-from app.services.retention import SYSTEM_USER_EMAIL, expiry_date, is_past_retention, run_automatic_deletion
+from app.services.retention import (
+    SYSTEM_USER_EMAIL,
+    add_months,
+    compute_expiry,
+    expiry_date,
+    financial_year_start,
+    is_past_retention,
+    run_automatic_deletion,
+    statutory_due_date,
+)
 from tests.conftest import add_user, create_tenant_with_user, login, make_excel_bytes, new_client
 from tests.test_ims import G_H, PR_H
 
@@ -26,27 +35,53 @@ def _fixed_today(monkeypatch):
 # ─── Expiry calculation ──────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize(
-    "year, month, months, expected",
+    "year, month, expected",
     [
-        (2020, 3, 72, date(2026, 3, 31)),
-        (2019, 12, 72, date(2025, 12, 31)),   # year boundary
-        (2024, 2, 12, date(2025, 2, 28)),     # leap February → non-leap February
-        (2023, 2, 12, date(2024, 2, 29)),     # non-leap February → leap February
-        (2024, 2, 48, date(2028, 2, 29)),     # leap → leap
-        (2020, 1, 1, date(2020, 2, 29)),      # 31st → end of a short month
-        (2021, 4, 6, date(2021, 10, 31)),     # 30th → 31st
-        (2021, 8, 1, date(2021, 9, 30)),      # 31st → 30th
+        (2024, 4, date(2031, 12, 31)),   # first month of FY 2024-25 (due 31 Dec 2025)
+        (2025, 3, date(2031, 12, 31)),   # last month of the same FY: same day
+        (2025, 1, date(2031, 12, 31)),   # January belongs to the FY that started the April before
+        (2024, 3, date(2030, 12, 31)),   # FY boundary: March 2024 is FY 2023-24 ...
+        (2025, 4, date(2032, 12, 31)),   # ... and April 2025 is FY 2025-26
+        (2017, 7, date(2024, 12, 31)),   # GST's first month, FY 2017-18
     ],
 )
-def test_expiry_date_at_month_ends_and_leap_years(year, month, months, expected):
-    assert expiry_date(year, month, months) == expected
+def test_expiry_follows_the_annual_return_due_date(year, month, expected):
+    assert expiry_date(year, month, 72) == expected
+
+
+def test_all_twelve_months_of_a_financial_year_expire_together():
+    months = [(2024, m) for m in range(4, 13)] + [(2025, m) for m in range(1, 4)]
+    assert {expiry_date(y, m, 72) for y, m in months} == {date(2031, 12, 31)}
+    assert financial_year_start(2025, 3) == 2024 and financial_year_start(2025, 4) == 2025
+    assert statutory_due_date(2024) == date(2025, 12, 31)
+
+
+def test_expiry_basis_text():
+    assert compute_expiry(2024, 4, 72).basis == "FY 2024-25, annual return due 31 Dec 2025, + 72 months"
+    extended = compute_expiry(2019, 6, 72, due_date_override=date(2021, 3, 31))
+    assert extended.expiry == date(2027, 3, 31) and extended.due_date_extended
+    assert extended.basis == "FY 2019-20, annual return due 31 Mar 2021 (extended), + 72 months"
+    held = compute_expiry(2018, 4, 72, disposal_date=date(2026, 6, 15))
+    assert held.normal_expiry == date(2025, 12, 31) and held.expiry == date(2027, 6, 15)
+    assert held.basis.endswith("proceeding disposed of 15 Jun 2026, + 12 months = 15 Jun 2027; the later date applies")
+
+
+def test_leap_years_and_overrides():
+    # A due date extended to 29 Feb: + 72 months lands in a non-leap February, + 48 in a leap one.
+    assert expiry_date(2022, 6, 72, due_date_override=date(2024, 2, 29)) == date(2030, 2, 28)
+    assert expiry_date(2022, 6, 48, due_date_override=date(2024, 2, 29)) == date(2028, 2, 29)
+    assert add_months(date(2024, 2, 29), 12) == date(2025, 2, 28)
+    # Disposal on 29 Feb 2028 keeps the data until 28 Feb 2029.
+    assert expiry_date(2018, 4, 72, disposal_date=date(2028, 2, 29)) == date(2029, 2, 28)
+    # An override earlier than the statutory date is ignored; a disposal date that ends
+    # earlier than normal retention doesn't shorten it.
+    assert expiry_date(2024, 4, 72, due_date_override=date(2025, 6, 30)) == date(2031, 12, 31)
+    assert expiry_date(2018, 4, 72, disposal_date=date(2019, 1, 1)) == date(2025, 12, 31)
 
 
 def test_past_retention_only_after_the_expiry_day():
-    expiry = expiry_date(2020, 3, 72)  # 31 Mar 2026
-    assert not is_past_retention(2020, 3, 72, expiry)
-    assert is_past_retention(2020, 3, 72, date(2026, 4, 1))
-    assert not is_past_retention(2020, 3, 72, date(2026, 3, 30))
+    assert not is_past_retention(2024, 4, 72, date(2031, 12, 31))
+    assert is_past_retention(2024, 4, 72, date(2032, 1, 1))
 
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────────────────
@@ -98,9 +133,9 @@ async def _firm(client, db_session, name="Firm A", email="admin@a.in"):
 
 async def test_overview_hold_and_manual_deletion(client, db_session):
     tenant, h, cid = await _firm(client, db_session)
-    old = await _session(client, h, cid, 4, 2018)        # expired 30 Apr 2024
-    held = await _session(client, h, cid, 5, 2020)       # expired 31 May 2026
-    soon = await _session(client, h, cid, 2, 2021)       # expires 28 Feb 2027 (within 90 days)
+    old = await _session(client, h, cid, 4, 2018)        # FY 2018-19: expired 31 Dec 2025
+    held = await _session(client, h, cid, 5, 2018)       # same FY
+    soon = await _session(client, h, cid, 6, 2019)       # FY 2019-20: expires 31 Dec 2026 (within 90 days)
     await _session(client, h, cid, 6, 2024, rows=False)  # far away: not listed
 
     res = await client.post(f"/api/retention/sessions/{held}/hold", json={"reason": "Assessment pending"}, headers=h)
@@ -111,7 +146,8 @@ async def test_overview_hold_and_manual_deletion(client, db_session):
     assert ov["auto_delete_expired"] is False and ov["warning_days"] == 90
     expired = {i["session_id"]: i for i in ov["expired"]}
     assert set(expired) == {old, held}
-    assert expired[old]["deletable"] is True and expired[old]["expiry_date"] == "2024-04-30"
+    assert expired[old]["deletable"] is True and expired[old]["expiry_date"] == "2025-12-31"
+    assert expired[old]["expiry_basis"] == "FY 2018-19, annual return due 31 Dec 2019, + 72 months"
     assert (expired[old]["pr_records"], expired[old]["gstr2b_records"]) == (2, 1) and expired[old]["match_results"] >= 2
     assert expired[held]["deletable"] is False and expired[held]["legal_hold_reason"] == "Assessment pending"
     assert [i["session_id"] for i in ov["expiring"]] == [soon]
@@ -144,9 +180,9 @@ async def test_overview_hold_and_manual_deletion(client, db_session):
     assert entry.old_value["pr_records"] == 2 and entry.new_value == {"deleted": True, "mode": "manual", "reason": "Retention period ended"}
 
     # Release, then the expired session can go.
-    rel = await client.post(f"/api/retention/sessions/{held}/release", headers=h)
+    rel = await client.post(f"/api/retention/sessions/{held}/release", json={"disposal_date": "2019-06-30"}, headers=h)
     assert rel.status_code == 200 and rel.json()["legal_hold"] is False and rel.json()["deletable"] is True
-    assert (await client.post(f"/api/retention/sessions/{held}/release", headers=h)).status_code == 409
+    assert (await client.post(f"/api/retention/sessions/{held}/release", json={"disposal_date": "2019-06-30"}, headers=h)).status_code == 409
     assert (await client.post("/api/retention/delete", json={"session_ids": [held], "reason": "Retention period ended"}, headers=h)).status_code == 200
     assert await _rows(db_session, held) == (0, 0, 0, 0)
     assert await _rows(db_session, soon) != (0, 0, 0, 0)
@@ -154,13 +190,13 @@ async def test_overview_hold_and_manual_deletion(client, db_session):
 
 async def test_client_retention_setting_changes_expiry(client, db_session):
     _, h, cid = await _firm(client, db_session)
-    sid = await _session(client, h, cid, 2, 2021, rows=False)  # 72 months → 28 Feb 2027
+    sid = await _session(client, h, cid, 2, 2021, rows=False)  # FY 2020-21: 72 months → 31 Dec 2027
     assert (await client.patch(f"/api/retention/clients/{cid}", json={"retention_months": 0}, headers=h)).status_code == 422
-    res = await client.patch(f"/api/retention/clients/{cid}", json={"retention_months": 60}, headers=h)
-    assert res.status_code == 200 and res.json()["retention_months"] == 60
+    res = await client.patch(f"/api/retention/clients/{cid}", json={"retention_months": 48}, headers=h)
+    assert res.status_code == 200 and res.json()["retention_months"] == 48
     ov = (await client.get("/api/retention", headers=h)).json()
-    assert [(i["session_id"], i["expiry_date"]) for i in ov["expired"]] == [(sid, "2026-02-28")]
-    assert (await client.get(f"/api/clients/{cid}", headers=h)).json()["retention_months"] == 60
+    assert [(i["session_id"], i["expiry_date"]) for i in ov["expired"]] == [(sid, "2025-12-31")]
+    assert (await client.get(f"/api/clients/{cid}", headers=h)).json()["retention_months"] == 48
 
 
 # ─── Roles and firm isolation ────────────────────────────────────────────────────────────
@@ -176,7 +212,8 @@ async def test_reviewers_and_viewers_cannot_manage_retention(client, db_session)
             client.patch("/api/retention/settings", json={"auto_delete_expired": True}, headers=u),
             client.patch(f"/api/retention/clients/{cid}", json={"retention_months": 12}, headers=u),
             client.post(f"/api/retention/sessions/{sid}/hold", json={"reason": "Assessment"}, headers=u),
-            client.post(f"/api/retention/sessions/{sid}/release", headers=u),
+            client.post(f"/api/retention/sessions/{sid}/release", json={"disposal_date": "2019-06-30"}, headers=u),
+            client.put("/api/retention/due-dates/2018", json={"due_date": "2020-12-31"}, headers=u),
             client.post("/api/retention/delete", json={"session_ids": [sid], "reason": "Retention ended"}, headers=u),
         ]
         for call in calls:
@@ -196,7 +233,7 @@ async def test_firms_cannot_see_or_delete_each_others_sessions(client, db_sessio
     assert [c["id"] for c in ov_b["clients"]] == [cid_b]
     for call in (
         client.post(f"/api/retention/sessions/{a_sid}/hold", json={"reason": "Assessment"}, headers=hb),
-        client.post(f"/api/retention/sessions/{a_sid}/release", headers=hb),
+        client.post(f"/api/retention/sessions/{a_sid}/release", json={"disposal_date": "2019-06-30"}, headers=hb),
         client.patch(f"/api/retention/clients/{cid_a}", json={"retention_months": 12}, headers=hb),
         # A mixed request is refused as a whole.
         client.post("/api/retention/delete", json={"session_ids": [b_sid, a_sid], "reason": "Retention ended"}, headers=hb),
@@ -244,6 +281,123 @@ async def test_automatic_deletion_respects_setting_hold_and_dry_run(client, db_s
     assert (await _rows(db_session, b_old))[3] == 1
 
 
+# ─── Section 36: due-date overrides and disposal dates ──────────────────────────────────
+
+async def test_due_date_override_can_only_move_later(client, db_session):
+    tenant, h, cid = await _firm(client, db_session)
+    sid = await _session(client, h, cid, 4, 2018, rows=False)   # FY 2018-19, statutory due 31 Dec 2019
+
+    async def overrides():
+        return await _audit_count(db_session, AuditAction.RETENTION_UPDATED, tenant.id)
+
+    due = {d["financial_year_start"]: d for d in (await client.get("/api/retention", headers=h)).json()["due_dates"]}
+    assert due[2018]["due_date"] == "2019-12-31" and not due[2018]["extended"] and due[2018]["session_count"] == 1
+
+    earlier = await client.put("/api/retention/due-dates/2018", json={"due_date": "2019-06-30"}, headers=h)
+    assert earlier.status_code == 400 and "later" in earlier.json()["detail"]
+    same = await client.put("/api/retention/due-dates/2018", json={"due_date": "2019-12-31"}, headers=h)
+    assert same.status_code == 200 and await overrides() == 0
+
+    later = await client.put("/api/retention/due-dates/2018", json={"due_date": "2020-12-31"}, headers=h)
+    assert later.status_code == 200, later.text
+    assert later.json()["due_date"] == "2020-12-31" and later.json()["extended"] is True
+    assert await overrides() == 1
+    entry = (await db_session.execute(select(AuditLog).where(
+        AuditLog.action == AuditAction.RETENTION_UPDATED, AuditLog.entity_type == "AnnualReturnDueDate"))).scalar_one()
+    assert entry.old_value["due_date"] == "2019-12-31" and entry.new_value["due_date"] == "2020-12-31"
+
+    # Back towards the statutory date, or anywhere before the override: refused.
+    for d in ("2019-12-31", "2020-06-30"):
+        assert (await client.put("/api/retention/due-dates/2018", json={"due_date": d}, headers=h)).status_code == 400
+    assert await overrides() == 1
+
+    # The session now expires 31 Dec 2026, so it is no longer past retention on 3 Dec 2026.
+    overview = (await client.get("/api/retention", headers=h)).json()
+    item = next(s for s in overview["expired"] + overview["expiring"] if s["session_id"] == sid)
+    assert item["expiry_date"] == "2026-12-31" and not item["expired"]
+    assert item["expiry_basis"] == "FY 2018-19, annual return due 31 Dec 2020 (extended), + 72 months"
+    res = await client.post("/api/retention/delete", json={"session_ids": [sid], "reason": "Retention ended"}, headers=h)
+    assert res.status_code == 400
+
+    # Out-of-range years are rejected; another firm doesn't see the override.
+    assert (await client.put("/api/retention/due-dates/2010", json={"due_date": "2020-12-31"}, headers=h)).status_code == 422
+    _, hb, cid_b = await _firm(client, db_session, "Firm B", "admin@b.in")
+    await _session(client, hb, cid_b, 4, 2018, rows=False)
+    due_b = {d["financial_year_start"]: d for d in (await client.get("/api/retention", headers=hb)).json()["due_dates"]}
+    assert due_b[2018]["due_date"] == "2019-12-31" and not due_b[2018]["extended"]
+
+
+async def test_release_with_disposal_date_keeps_session_12_more_months(client, db_session, monkeypatch):
+    tenant, h, cid = await _firm(client, db_session)
+    tenant_id = tenant.id
+    sid = await _session(client, h, cid, 4, 2018)   # normal expiry 31 Dec 2025: already past
+    await client.post(f"/api/retention/sessions/{sid}/hold", json={"reason": "Appeal pending"}, headers=h)
+
+    # The disposal date is required and may not be in the future.
+    assert (await client.post(f"/api/retention/sessions/{sid}/release", headers=h)).status_code == 422
+    future = await client.post(f"/api/retention/sessions/{sid}/release", json={"disposal_date": "2026-12-04"}, headers=h)
+    assert future.status_code == 400
+
+    rel = await client.post(f"/api/retention/sessions/{sid}/release", json={"disposal_date": "2026-06-15"}, headers=h)
+    assert rel.status_code == 200, rel.text
+    body = rel.json()
+    assert body["legal_hold"] is False and body["hold_disposal_date"] == "2026-06-15"
+    assert body["normal_expiry_date"] == "2025-12-31" and body["disposal_expiry_date"] == "2027-06-15"
+    assert body["expiry_date"] == "2027-06-15" and body["expired"] is False
+    assert "proceeding disposed of 15 Jun 2026, + 12 months = 15 Jun 2027" in body["expiry_basis"]
+    overview = (await client.get("/api/retention", headers=h)).json()
+    assert [i["session_id"] for i in overview["held"]] == [sid] and overview["expired"] == overview["expiring"] == []
+    assert overview["held"][0]["hold_disposal_date"] == "2026-06-15"
+    entry = (await db_session.execute(select(AuditLog).where(AuditLog.action == AuditAction.LEGAL_HOLD_RELEASED))).scalar_one()
+    assert entry.new_value["disposal_date"] == "2026-06-15" and entry.new_value["keep_until"] == "2027-06-15"
+
+    # Not deletable by hand or by the job until 15 Jun 2027 has passed.
+    res = await client.post("/api/retention/delete", json={"session_ids": [sid], "reason": "Retention ended"}, headers=h)
+    assert res.status_code == 400
+    await client.patch("/api/retention/settings", json={"auto_delete_expired": True}, headers=h)
+    assert [r.summary.sessions for r in await run_automatic_deletion(db_session, TODAY)] == [0]
+    assert (await _rows(db_session, sid))[3] == 1
+    assert [r.summary.sessions for r in await run_automatic_deletion(db_session, date(2027, 6, 15))] == [0]
+    dry = await run_automatic_deletion(db_session, date(2027, 6, 16), dry_run=True)
+    assert [r.summary.sessions for r in dry] == [1] and (await _rows(db_session, sid))[3] == 1
+    runs = await run_automatic_deletion(db_session, date(2027, 6, 16))
+    assert [r.summary.sessions for r in runs] == [1] and await _rows(db_session, sid) == (0, 0, 0, 0)
+    deleted = (await db_session.execute(select(AuditLog).where(
+        AuditLog.action == AuditAction.RETENTION_DELETED, AuditLog.tenant_id == tenant_id))).scalar_one()
+    assert deleted.old_value["hold_disposal_date"] == "2026-06-15"
+    assert deleted.old_value["financial_year"] == "2018-19"
+
+
+async def test_old_disposal_date_leaves_normal_expiry_and_later_hold_keeps_latest(client, db_session):
+    _, h, cid = await _firm(client, db_session)
+    sid = await _session(client, h, cid, 4, 2018, rows=False)
+    await client.post(f"/api/retention/sessions/{sid}/hold", json={"reason": "Appeal pending"}, headers=h)
+    body = (await client.post(f"/api/retention/sessions/{sid}/release", json={"disposal_date": "2026-06-15"}, headers=h)).json()
+    assert body["expiry_date"] == "2027-06-15"
+    # A second hold released with an earlier disposal date does not shorten the period.
+    await client.post(f"/api/retention/sessions/{sid}/hold", json={"reason": "Revision"}, headers=h)
+    body = (await client.post(f"/api/retention/sessions/{sid}/release", json={"disposal_date": "2020-01-01"}, headers=h)).json()
+    assert body["hold_disposal_date"] == "2026-06-15" and body["expiry_date"] == "2027-06-15"
+
+    other = await _session(client, h, cid, 5, 2018, rows=False)
+    await client.post(f"/api/retention/sessions/{other}/hold", json={"reason": "Appeal pending"}, headers=h)
+    body = (await client.post(f"/api/retention/sessions/{other}/release", json={"disposal_date": "2020-01-01"}, headers=h)).json()
+    assert body["expiry_date"] == "2025-12-31" and body["expired"] is True
+
+
+async def test_automatic_deletion_uses_due_date_overrides(client, db_session):
+    tenant, h, cid = await _firm(client, db_session)
+    sid = await _session(client, h, cid, 4, 2018)
+    await client.patch("/api/retention/settings", json={"auto_delete_expired": True}, headers=h)
+    assert (await client.put("/api/retention/due-dates/2018", json={"due_date": "2020-12-31"}, headers=h)).status_code == 200
+    # Due 31 Dec 2020 + 72 months = 31 Dec 2026: not yet past on 3 Dec 2026.
+    assert [r.summary.sessions for r in await run_automatic_deletion(db_session, TODAY, dry_run=True)] == [0]
+    assert [r.summary.sessions for r in await run_automatic_deletion(db_session, TODAY)] == [0]
+    assert (await _rows(db_session, sid))[3] == 1
+    assert [r.summary.sessions for r in await run_automatic_deletion(db_session, date(2027, 1, 1))] == [1]
+    assert (await _rows(db_session, sid))[3] == 0
+
+
 # ─── Exactly one audit entry per action ──────────────────────────────────────────────────
 
 async def test_each_retention_action_writes_exactly_one_audit_entry(client, db_session):
@@ -268,7 +422,7 @@ async def test_each_retention_action_writes_exactly_one_audit_entry(client, db_s
     assert await counts() == [3, 0, 0, 0]
     await client.post(f"/api/retention/sessions/{s1}/hold", json={"reason": "Assessment pending"}, headers=h)
     assert await counts() == [3, 1, 0, 0]
-    await client.post(f"/api/retention/sessions/{s1}/release", headers=h)
+    await client.post(f"/api/retention/sessions/{s1}/release", json={"disposal_date": "2019-06-30"}, headers=h)
     assert await counts() == [3, 1, 1, 0]
     res = await client.post("/api/retention/delete", json={"session_ids": [s1, s2, s1], "reason": "Retention ended"}, headers=h)
     assert res.status_code == 200 and res.json()["sessions"] == 2

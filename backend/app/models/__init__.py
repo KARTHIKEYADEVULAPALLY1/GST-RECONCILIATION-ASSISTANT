@@ -16,8 +16,10 @@ from app.models.reconciliation import (
 )
 from app.models.audit import AuditLog, AuditAction
 from app.models.auth_token import AuthToken
+from app.models.retention import AnnualReturnDueDate
 
 __all__ = [
+    "AnnualReturnDueDate",
     "Tenant",
     "Client",
     "User",
