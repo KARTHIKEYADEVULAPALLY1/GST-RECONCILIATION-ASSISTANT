@@ -1,4 +1,4 @@
-# GST Reconciliation Assistant — Test Report (v2.5.0)
+# GST Reconciliation Assistant — Test Report (v2.6.0)
 
 **Date:** 2 December 2026 · **Environment:** Linux, Python 3.13 (CI: 3.12), Node.js 22, PostgreSQL 16, Docker Engine 29
 
@@ -17,14 +17,20 @@
 | `test_suggestions.py` — invoice-number normalisation (prefixes, FY tags, leading zeros, series letters), scoring (format difference, typo, amount difference, no-number evidence), never across suppliers / series / document types, credit notes, one-to-one assignment, endpoint, linking, reviewed rows excluded, viewer read-only, tenant scope | 22 | ✅ | ✅ |
 | `test_supplier_followup.py` — grouping into the three kinds, accepted items excluded, rejected kept, tax at stake and ordering, email text, workbook (index + per-supplier sheets, single supplier, unknown supplier 404), audit, viewer access, tenant isolation, empty session | 3 | ✅ | ✅ |
 | `test_ims.py` — recommendation rules (engine, review decisions, manual links, reverse charge, carry-forward, overrides, warnings), Section 16(4) deadlines, carry-forward status, April→May→June flow (found / still missing / settled), overrides (roles, audit, clear), Excel export, tenant scope, locked session | 17 | ✅ | ✅ |
+| `test_account_security.py` — generic forgot-password reply, reset flow (single use, signs out older tokens, new password works), link replacement and expiry, hash-only storage, throttle, inactive users, one link per firm, change-password token rotation, sign-up confirmation and resend, Admin-added users confirmed, real SMTP delivery (aiosmtpd), Sentry off without DSN and private settings when on | 8 | ✅ | ✅ |
 | `test_api.py` — full end-to-end workflow | 1 | ✅ | ✅ |
 | `test_review_summary.py` — category preservation across reviews | 1 | ✅ | ✅ |
-| **Total** | **197** | **197 passed** | **197 passed** |
+| **Total** | **205** | **205 passed** | **205 passed** |
 
 Other checks:
 
 | Check | Result |
 |---|---|
+| Browser: *Forgot password?* → generic reply → reset link (console email backend) → password mismatch caught → new password signs in → reused link refused; sign-up → confirmation banner → *Resend email* → confirm link → banner gone | ✅ 10/10 checks, no console errors |
+| Migration `0005` on PostgreSQL 16: upgrade (existing users marked confirmed), `alembic check` clean, downgrade, re-upgrade | ✅ |
+| Backups: `db-backup` writes a dump on start; restore of a damaged database (real schema, seeded data) with the documented `pg_restore` command brings back the deleted rows; retention deletes 14- and 20-day-old files and keeps a 13-day-old one | ✅ |
+| `docker compose -f docker-compose.prod.yml -f docker-compose.https.yml config` (nginx no longer published), `caddy validate`, `nginx -t` | ✅ |
+| nginx client IP: a faked `X-Forwarded-For` from a direct client is ignored; one from a private-network proxy is used | ✅ |
 | Repeated runs (stability) | ✅ passed ×3, no flaky tests |
 | Dev compose with custom `POSTGRES_HOST_PORT` / `POSTGRES_VOLUME_NAME`: Postgres healthy on the custom port, project-scoped container name | ✅ |
 | Browser: IMS Actions page for May with an April session: carry-forward (found / missing for 1 month, s.16(4) deadline), recommended actions and bases, credit-note warning, override to Reject with note, Excel download | ✅ no console errors |
@@ -58,5 +64,6 @@ Built and started locally (PostgreSQL 16 + API + nginx), then exercised through 
 ## 4. Known limitations
 
 - Level-1 matching only (exact key). Fuzzy invoice-number matching, amendment (B2BA / CDNRA), ISD and import (IMPG) sheets are not reconciled automatically.
-- Login throttling is per backend process; add proxy-level rate limiting when running several replicas.
+- Retention periods are not enforced automatically; old data is deleted by hand (see `docs/PRIVACY.md`).
+- Login and reset throttling is per backend process; add proxy-level rate limiting when running several replicas.
 - Re-running matching replaces earlier review decisions (the UI warns first).

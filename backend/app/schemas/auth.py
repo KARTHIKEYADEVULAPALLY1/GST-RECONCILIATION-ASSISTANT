@@ -17,6 +17,7 @@ class UserSummary(BaseModel):
     full_name: str
     role: str
     tenant_id: UUID
+    email_verified: bool = True
 
 
 class LoginRequest(BaseModel):
@@ -49,6 +50,23 @@ class AuthOptions(BaseModel):
     """Public settings the login screen needs before anyone is signed in."""
 
     self_registration: bool
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=10, max_length=200)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str = Field(min_length=10, max_length=200)
+
+
+class MessageResponse(BaseModel):
+    message: str
 
 
 class ChangePasswordRequest(BaseModel):

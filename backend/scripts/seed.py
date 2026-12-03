@@ -17,6 +17,7 @@ Behaviour
 """
 
 import argparse
+from datetime import datetime, timezone
 import asyncio
 import os
 import secrets
@@ -93,6 +94,7 @@ async def seed(reset_passwords: bool) -> None:
                     full_name=full_name,
                     role=role,
                     is_active=True,
+                    email_verified_at=datetime.now(timezone.utc),
                 ))
                 print(f"[OK] Created {role.value}: {email} / {shown}")
             elif reset_passwords:

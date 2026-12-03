@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.6.0 — 2026-12-02
+
+### Added
+- **Password reset by email** (*Forgot password?* on the sign-in page; `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`). The link works once and for 60 minutes; asking again replaces the earlier link, and only a hash is stored. The reply is the same whether or not the account exists, and requests are limited per IP and email. A user who belongs to several firms gets one link per firm.
+- **Signing out other devices:** resetting or changing a password invalidates every token issued before it. Change password now returns a new token, so the current browser stays signed in.
+- **Email confirmation for sign-ups** (`POST /api/auth/verify-email`, `POST /api/auth/resend-verification`). It doesn't block use: a banner with *Resend email* is shown until the address is confirmed. Users added by an Administrator, seeded users and existing users count as confirmed.
+- **Email sending** through any SMTP provider (`SMTP_*`, STARTTLS / SSL / none). Without `SMTP_HOST`, emails are written to the backend log. Emails are sent after the response, so response times don't reveal whether an account exists.
+- **Daily database backups:** `db-backup` service in `docker-compose.prod.yml` (`pg_dump` custom format to `./backups`, 14-day retention, on-demand `sh /backup.sh once`).
+- **Automatic HTTPS:** `docker-compose.https.yml` adds Caddy with Let's Encrypt certificates and HSTS.
+- **Optional error monitoring** with Sentry (`SENTRY_DSN`); request bodies, local variables and user details are never sent.
+- `docs/DEPLOYMENT.md` (deployment, email, backup and restore for Linux and Windows, upgrades, checklist) and `docs/PRIVACY.md` (privacy and data-retention note template covering the DPDP Act and the 72-month GST record rule, marked for review by a lawyer).
+- Migration `0005`: `users.email_verified_at`, `users.password_changed_at`, `auth_tokens` table.
+
+### Fixed
+- **Client IP behind the proxy:** nginx passed the browser's own `X-Forwarded-For` to the API, and the API used its first entry, so a client could fake its IP on each attempt and get round the login lockout. nginx now accepts forwarded addresses only from proxies on a private network (such as Caddy) and sends the API a single address.
+
 ## 2.5.0 — 2026-12-02
 
 ### Added

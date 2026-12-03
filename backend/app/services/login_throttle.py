@@ -65,3 +65,9 @@ signup_throttle = LoginThrottle(
     max_attempts=settings.SIGNUP_MAX_PER_HOUR,
     window_seconds=3600,
 )
+
+# "Forgot password" / resend-verification requests per client IP + email, over one hour.
+reset_throttle = LoginThrottle(
+    max_attempts=settings.PASSWORD_RESET_MAX_PER_HOUR,
+    window_seconds=3600,
+)

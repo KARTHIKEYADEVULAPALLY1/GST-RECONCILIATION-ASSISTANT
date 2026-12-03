@@ -6,6 +6,8 @@ export interface User {
   full_name: string;
   role: UserRole;
   tenant_id: string;
+  /** False only for self-registered accounts that have not confirmed their email yet. */
+  email_verified?: boolean;
 }
 
 export interface TeamMember extends User {

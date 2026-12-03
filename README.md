@@ -134,13 +134,19 @@ cp .env.example .env
 #   SECRET_KEY=<python -c "import secrets; print(secrets.token_hex(32))">
 #   POSTGRES_PASSWORD=<python -c "import secrets; print(secrets.token_hex(24))">
 #   ALLOWED_ORIGINS=https://gst.your-firm.in
-docker compose -f docker-compose.prod.yml up -d --build
-docker compose -f docker-compose.prod.yml exec \
+#   DOMAIN=gst.your-firm.in   APP_BASE_URL=https://gst.your-firm.in   SMTP_* for email
+docker compose -f docker-compose.prod.yml -f docker-compose.https.yml up -d --build
+docker compose -f docker-compose.prod.yml -f docker-compose.https.yml exec \
   -e SEED_TENANT_NAME="Your Firm" -e SEED_ADMIN_EMAIL=you@your-firm.in \
   backend python scripts/seed.py      # prints a generated admin password once
 ```
 
-- Only nginx is published (`HTTP_PORT`, default 80). PostgreSQL and the API stay on the internal network. Put TLS in front of nginx and turn on HSTS in `frontend/security-headers.conf`.
+**Step-by-step guide: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** (HTTPS, email, backups and restore on Linux and Windows, error monitoring, upgrades, checklist). Privacy note template: [docs/PRIVACY.md](docs/PRIVACY.md) (for review by a lawyer).
+
+- **HTTPS:** `docker-compose.https.yml` adds Caddy, which gets and renews a certificate for `DOMAIN` automatically and sends HSTS. Without it, only nginx is published (`HTTP_PORT`, default 80). PostgreSQL and the API always stay on the internal network.
+- **Backups:** the `db-backup` service writes a compressed `pg_dump` to `./backups` daily and keeps 14 days (`BACKUP_KEEP_DAYS`). Copy them off the server; restore steps are in the guide.
+- **Email:** set `SMTP_*` for password-reset and email-confirmation emails. Without SMTP, emails go to the backend log.
+- **Error monitoring:** set `SENTRY_DSN` to report unhandled errors to Sentry. No request contents or user details are sent.
 - When `ENVIRONMENT=production`, the API **refuses to start** if any of these is true:
   - `SECRET_KEY` is the placeholder or shorter than 32 characters.
   - The database password is the default `gst_pass`, or `DATABASE_URL` points to SQLite.
@@ -238,7 +244,10 @@ frontend/
   src/pages, components, hooks (TanStack Query + permissions), api/client.ts
   Dockerfile + nginx.conf (production), Dockerfile.dev (Vite)
 docker-compose.yml        development
-docker-compose.prod.yml   production
+docker-compose.prod.yml   production (+ daily backups)
+docker-compose.https.yml  HTTPS add-on (Caddy)
+deploy/                   backup script, Caddyfile
+docs/                     deployment guide, privacy note template
 ```
 
 ## Data handling

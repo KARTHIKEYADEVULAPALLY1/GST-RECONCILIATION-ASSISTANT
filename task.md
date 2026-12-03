@@ -152,3 +152,10 @@
 - [x] Recommendation rules (override, reverse charge, review decisions, matching result, earlier-month match) with warnings; reviewer overrides (audited); Excel export
 - [x] Carry-forward of earlier months' open items with s.16(4) deadline
 - [x] Migration 0004; 197 tests on SQLite and PostgreSQL 16; browser test
+
+## Phase 12: Production readiness (v2.6.0)
+- [x] Password reset by email (single-use 60-minute links, generic reply, throttle), sign-out of other devices on password change/reset
+- [x] Email confirmation for sign-ups (non-blocking banner, resend); SMTP / console email backends
+- [x] Daily `pg_dump` backups with 14-day retention and tested restore; Caddy HTTPS add-on; optional Sentry
+- [x] nginx client-IP fix (no spoofed `X-Forwarded-For`)
+- [x] `docs/DEPLOYMENT.md`, `docs/PRIVACY.md` template; migration 0005; 205 tests on SQLite and PostgreSQL 16; browser test

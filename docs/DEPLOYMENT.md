@@ -1,0 +1,181 @@
+# Deployment guide
+
+This guide puts the GST Reconciliation Assistant on one server with HTTPS, email, daily backups and (optionally) error monitoring. Each step says how to check it worked.
+
+You need:
+
+- a Linux server (2 vCPU and 4 GB RAM is enough for a small firm) with Docker Engine and the Compose plugin (v2.24 or later), or Docker Desktop on Windows;
+- a domain name, e.g. `gst.your-firm.in`, whose DNS **A** record points at the server's public IP;
+- ports **80** and **443** open to the internet (Caddy needs both to get a certificate);
+- an SMTP account for sending email (your email provider, or a sending service such as Amazon SES, SendGrid, Brevo, Postmark or Zoho ZeptoMail).
+
+Commands are shown for Linux (bash). On Windows, run the same `docker compose` commands in PowerShell from the project folder.
+
+## 1. Configure
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env` and set at least:
+
+| Variable | Value |
+|---|---|
+| `ENVIRONMENT` | `production` |
+| `SECRET_KEY` | output of `python -c "import secrets; print(secrets.token_hex(32))"` |
+| `POSTGRES_PASSWORD` | output of `python -c "import secrets; print(secrets.token_hex(24))"` |
+| `DOMAIN` | `gst.your-firm.in` |
+| `ALLOWED_ORIGINS` | `https://gst.your-firm.in` |
+| `APP_BASE_URL` | `https://gst.your-firm.in` (used in email links) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_SECURITY`, `EMAIL_FROM` | from your email provider (see section 4) |
+
+Keep `.env` private: it holds the database password, the signing key and the SMTP password. It is listed in `.gitignore`; never commit it or paste it into chat or tickets.
+
+The API refuses to start in production with unsafe settings (placeholder `SECRET_KEY`, default database password, `DEBUG=true`, wildcard CORS). If the backend container keeps restarting, `docker compose ... logs backend` says which setting is wrong.
+
+## 2. Start with HTTPS
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.https.yml up -d --build
+```
+
+This starts PostgreSQL, the API, nginx (the web app), the backup service and **Caddy**. Caddy gets a free certificate for `DOMAIN` from Let's Encrypt (or ZeroSSL), renews it automatically, redirects HTTP to HTTPS and sends the HSTS header. Certificates are kept in the `gst_caddy_data` volume, so restarts don't request new ones.
+
+Check:
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.https.yml ps
+docker compose -f docker-compose.prod.yml -f docker-compose.https.yml logs caddy
+```
+
+All services should be `running` (backend and postgres `healthy`), and the Caddy log should show `certificate obtained successfully`. Then open `https://gst.your-firm.in`.
+
+If the certificate fails, the usual causes are DNS not yet pointing at the server, or port 80/443 blocked by a firewall or cloud security group.
+
+**Without a domain** (an office server reached by IP on the local network), leave out the HTTPS file:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+nginx is then published on `HTTP_PORT` (default 80) over plain HTTP. Only do this on a trusted network, and set `ALLOWED_ORIGINS` / `APP_BASE_URL` to the address people type, e.g. `http://192.168.1.20`.
+
+> Tip: to avoid typing both `-f` options every time, add `COMPOSE_FILE=docker-compose.prod.yml:docker-compose.https.yml` to `.env` (on Windows use `;` instead of `:`). The rest of this guide writes the commands out in full.
+
+## 3. Create the first firm and administrator
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.https.yml exec \
+  -e SEED_TENANT_NAME="Your Firm" -e SEED_ADMIN_EMAIL=you@your-firm.in \
+  backend python scripts/seed.py
+```
+
+It prints a generated admin password **once**. Sign in, then change it (key icon, bottom left). Add staff from the **Team** page; people added there count as having a confirmed email.
+
+Sign-up (*Create account*) is off in production. Turn it on with `ALLOW_TENANT_SELF_REGISTRATION=true` only if other firms should be able to register themselves.
+
+## 4. Email
+
+Email is used for password-reset links and for confirming the address of people who sign up.
+
+| Setting | Typical value |
+|---|---|
+| `SMTP_HOST` | your provider's SMTP server |
+| `SMTP_PORT` | `587` with `SMTP_SECURITY=starttls` (most providers), or `465` with `SMTP_SECURITY=ssl` |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | the SMTP credentials (often an app password or API key, not your mailbox password) |
+| `EMAIL_FROM` | e.g. `GST Reconciliation <no-reply@your-firm.in>`: the address must be allowed by the provider |
+
+When `SMTP_HOST` is empty, emails are written to the backend log instead of being sent (useful while testing: `docker compose ... logs backend`). To stop reset emails going to spam, set up SPF and DKIM for the sending domain as your provider describes.
+
+Check: on the sign-in page choose **Forgot password?**, enter your email and confirm the message arrives. A failed send is logged as `Failed to send email to ...` in the backend log; the person asking always sees the same neutral reply, so the page never reveals whether an account exists.
+
+How the account emails behave:
+
+- A reset link works **once**, for **60 minutes** (`PASSWORD_RESET_TOKEN_MINUTES`); asking again replaces the earlier link. Requests are limited to 5 per hour per IP and email (`PASSWORD_RESET_MAX_PER_HOUR`).
+- Resetting or changing a password signs the account out on every other device.
+- Only a hash of each link is stored in the database.
+- People who create an account see a banner until they confirm their email (link valid 48 hours, `EMAIL_VERIFY_TOKEN_HOURS`). They can use the app meanwhile.
+
+## 5. Backups
+
+The `db-backup` service takes a compressed `pg_dump` when it starts and then every 24 hours, into the `backups/` folder next to the compose files, and deletes backups older than 14 days.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `BACKUP_DIR` | `./backups` | where backup files go on the server |
+| `BACKUP_KEEP_DAYS` | `14` | how long to keep them |
+| `BACKUP_INTERVAL_HOURS` | `24` | time between backups |
+
+Check:
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.https.yml logs db-backup
+ls -lh backups/
+```
+
+Take a backup now (for example before an upgrade):
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.https.yml exec db-backup sh /backup.sh once
+```
+
+**Keep a copy off the server.** A backup on the same disk does not survive the loss of that disk or server. Copy `backups/` regularly to other storage, for example with `rclone` or `aws s3 sync` from a daily cron job (Linux), or a scheduled task (Windows) copying the folder to a NAS or cloud drive. The files contain all your clients' data: keep the copies encrypted and access-controlled.
+
+### Restore
+
+Restoring replaces the database with the contents of a backup. The commands are the same on Linux and in Windows PowerShell.
+
+1. List the backups and pick one:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml -f docker-compose.https.yml exec db-backup ls -l /backups
+   ```
+
+2. Stop the API so nobody writes during the restore:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml -f docker-compose.https.yml stop backend
+   ```
+
+3. Restore (replace the file name):
+
+   ```bash
+   docker compose -f docker-compose.prod.yml -f docker-compose.https.yml exec db-backup pg_restore --clean --if-exists --no-owner -d gst_reconciliation /backups/gst-20261202-020000.dump
+   ```
+
+4. Start the API again. It applies any newer migrations on start:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml -f docker-compose.https.yml start backend
+   ```
+
+To restore a backup copied from elsewhere, put the file in `backups/` first. To rehearse a restore without touching live data, run the same `pg_restore` with `-d` set to a scratch database created with `createdb` in the `db-backup` container. Rehearse it at least once, so you know the backups work before you need them.
+
+## 6. Error monitoring (optional)
+
+Set `SENTRY_DSN` in `.env` to a project DSN from [Sentry](https://sentry.io) (hosted, or self-hosted) and restart the backend. Unhandled errors are then reported with their stack trace.
+
+To protect client data, the app never sends request bodies (uploaded files), local variables or user details to Sentry. Performance tracing is off unless you set `SENTRY_TRACES_SAMPLE_RATE` (e.g. `0.1`). If you use hosted Sentry, check where it stores data and include it in your privacy note (see `docs/PRIVACY.md`).
+
+Without Sentry, errors are in the backend log: `docker compose ... logs --since 24h backend`.
+
+## 7. Upgrading
+
+```bash
+git pull
+docker compose -f docker-compose.prod.yml -f docker-compose.https.yml exec db-backup sh /backup.sh once
+docker compose -f docker-compose.prod.yml -f docker-compose.https.yml up -d --build
+```
+
+Database migrations run automatically when the backend starts. Read `CHANGELOG.md` before upgrading.
+
+## 8. Checklist
+
+- [ ] `.env` has `ENVIRONMENT=production` and new random `SECRET_KEY` and `POSTGRES_PASSWORD`
+- [ ] `https://` opens with a valid certificate; `http://` redirects to it
+- [ ] The first admin's generated password has been changed
+- [ ] A password-reset email arrives
+- [ ] `backups/` gets a new file every day, and copies go off the server
+- [ ] A restore has been rehearsed
+- [ ] The server's own updates are applied (`unattended-upgrades` on Ubuntu/Debian, or Windows Update)
+- [ ] `docs/PRIVACY.md` has been completed and reviewed by a lawyer

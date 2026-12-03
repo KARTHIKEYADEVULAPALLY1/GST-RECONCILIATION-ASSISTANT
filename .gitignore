@@ -81,3 +81,6 @@ compose.override.yml
 # ─── Local tooling caches ───────────────────────────────
 .ruff_cache/
 .mypy_cache/
+
+# Database backups (docker-compose.prod.yml db-backup service)
+backups/

@@ -1,0 +1,33 @@
+# Automatic HTTPS (Caddy) in front of the production stack.
+#
+#   # .env: DOMAIN=gst.example.com   ALLOWED_ORIGINS=https://gst.example.com
+#   #       APP_BASE_URL=https://gst.example.com
+#   docker compose -f docker-compose.prod.yml -f docker-compose.https.yml up -d --build
+#
+# Caddy publishes ports 80 and 443 and gets the certificate; nginx is no longer
+# published directly. See docs/DEPLOYMENT.md.
+services:
+  frontend:
+    ports: !reset []
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?DOMAIN must be set (e.g. gst.example.com)}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+
+volumes:
+  caddy_data:
+    name: gst_caddy_data
+  caddy_config:
+    name: gst_caddy_config

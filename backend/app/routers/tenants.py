@@ -1,5 +1,6 @@
 """Tenant administration router for organization configuration and user management."""
 
+from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
 
@@ -147,6 +148,8 @@ async def create_user_in_tenant(
         full_name=payload.full_name.strip(),
         role=UserRole(payload.role),
         is_active=True,
+        # The administrator vouches for the address; no confirmation email is needed.
+        email_verified_at=datetime.now(timezone.utc),
     )
     db.add(new_user)
     await db.flush()

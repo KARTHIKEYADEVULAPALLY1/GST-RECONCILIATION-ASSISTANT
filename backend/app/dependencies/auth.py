@@ -76,6 +76,7 @@ async def get_current_user(
         )
         user_id = uuid.UUID(str(payload["sub"]))
         tenant_id = uuid.UUID(str(payload["tenant_id"]))
+        issued_at = int(payload.get("iat", 0))
     except (jwt.PyJWTError, KeyError, ValueError):
         raise credentials_exception from None
 
@@ -83,6 +84,13 @@ async def get_current_user(
     user = result.scalar_one_or_none()
     if user is None:
         raise credentials_exception
+    # A password change/reset signs out every token issued before it.
+    if user.password_changed_at is not None:
+        changed = user.password_changed_at
+        if changed.tzinfo is None:
+            changed = changed.replace(tzinfo=timezone.utc)
+        if issued_at < int(changed.timestamp()):
+            raise credentials_exception
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Inactive user account")
 
