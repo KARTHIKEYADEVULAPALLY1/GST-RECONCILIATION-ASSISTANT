@@ -179,3 +179,8 @@
 - [x] Spent reset / confirmation link records deleted after 30 days (`AUTH_TOKEN_KEEP_DAYS`)
 - [x] Data retention page *Former users* section; Team page shows removed accounts
 - [x] Migration 0008 (tested on PostgreSQL 16 with data, up/down); 233 tests on SQLite and PostgreSQL 16; browser test
+
+## Phase 16: Security upgrades and production-stack run (v2.8.1)
+- [x] FastAPI 0.165.1 / Starlette 1.10.0, python-multipart 0.0.34, PyJWT 2.15.1, Pydantic 2.14.4, pytest 9.2.0; `pip-audit` clean
+- [x] 233 tests on SQLite and PostgreSQL 16 with deprecation warnings as errors
+- [x] Full production stack (Caddy HTTPS) run end to end: uploads, matching, sign-off, reports, team removal, backup and restore, restart
