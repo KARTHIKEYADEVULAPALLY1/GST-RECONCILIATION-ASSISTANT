@@ -141,7 +141,9 @@ export function extractErrorMessage(err: unknown): {
 
 function buildUrl(path: string): string {
   const apiPath = path.startsWith('/api') ? path : `/api${path.startsWith('/') ? path : `/${path}`}`;
-  return BASE_URL ? `${BASE_URL.replace(/\/+$/, '')}${apiPath}` : apiPath;
+  if (!BASE_URL) return apiPath;
+  const cleanBase = BASE_URL.replace(/\/+$/, '').replace(/\/api$/, '');
+  return `${cleanBase}${apiPath}`;
 }
 
 /** Expired or revoked token: clear the session and send the user to the login page. */

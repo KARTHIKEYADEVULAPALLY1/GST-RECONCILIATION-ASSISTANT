@@ -71,15 +71,20 @@ class Settings(BaseSettings):
     # Public URL of the web app, used in links inside emails (reset / verify).
     # Defaults to the first ALLOWED_ORIGINS entry.
     APP_BASE_URL: str | None = None
-    # smtp | console | memory. Unset: "smtp" when SMTP_HOST is set, otherwise "console"
-    # (emails are written to the backend log — handy in development).
-    EMAIL_BACKEND: Literal["smtp", "console", "memory"] | None = None
+    # resend | smtp | console | memory.
+    # Unset: "resend" when RESEND_API_KEY is set, else "smtp" when SMTP_HOST is set, else "console".
+    # EMAIL_BACKEND is kept as a backwards-compatible alias for EMAIL_PROVIDER.
+    EMAIL_PROVIDER: Literal["resend", "smtp", "console", "memory"] | None = None
+    EMAIL_BACKEND: Literal["resend", "smtp", "console", "memory"] | None = None
+    RESEND_API_KEY: str | None = None
+    RESEND_API_URL: str = "https://api.resend.com/emails"
     SMTP_HOST: str | None = None
     SMTP_PORT: int = 587
     SMTP_USERNAME: str | None = None
     SMTP_PASSWORD: str | None = None
     # starttls (port 587) | ssl (port 465) | none
     SMTP_SECURITY: Literal["starttls", "ssl", "none"] = "starttls"
+    SMTP_TIMEOUT_SECONDS: int = Field(default=15, ge=1, le=120)
     EMAIL_FROM: str = "GST Reconciliation Assistant <no-reply@localhost>"
 
     # Optional error monitoring (Sentry). Leave unset to disable.
@@ -92,6 +97,23 @@ class Settings(BaseSettings):
     ENABLE_API_DOCS: bool | None = None
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @field_validator(
+        "APP_BASE_URL",
+        "EMAIL_PROVIDER",
+        "EMAIL_BACKEND",
+        "RESEND_API_KEY",
+        "SMTP_HOST",
+        "SMTP_USERNAME",
+        "SMTP_PASSWORD",
+        mode="before",
+    )
+    @classmethod
+    def _empty_str_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
 
     @field_validator("ALLOWED_ORIGINS", mode="before")
     @classmethod
@@ -116,10 +138,19 @@ class Settings(BaseSettings):
         return not self.is_production
 
     @property
+    def email_provider(self) -> str:
+        explicit = self.EMAIL_PROVIDER or self.EMAIL_BACKEND
+        if explicit:
+            return explicit
+        if self.RESEND_API_KEY:
+            return "resend"
+        if self.SMTP_HOST:
+            return "smtp"
+        return "console"
+
+    @property
     def email_backend(self) -> str:
-        if self.EMAIL_BACKEND:
-            return self.EMAIL_BACKEND
-        return "smtp" if self.SMTP_HOST else "console"
+        return self.email_provider
 
     @property
     def app_base_url(self) -> str:

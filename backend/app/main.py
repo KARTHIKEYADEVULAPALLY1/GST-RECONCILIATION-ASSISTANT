@@ -16,6 +16,7 @@ from app.middleware.error_handler import (
 )
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.routers import audit, auth, clients, ims, reconciliations, reports, retention, review, tenants
+from app.services.email import log_email_configuration
 
 logging.basicConfig(
     level=logging.DEBUG if settings.DEBUG else logging.INFO,
@@ -102,6 +103,7 @@ def create_app() -> FastAPI:
         "Starting %s v%s (environment=%s, docs=%s)",
         settings.APP_NAME, APP_VERSION, settings.ENVIRONMENT, "on" if docs else "off",
     )
+    log_email_configuration()
     return application
 
 

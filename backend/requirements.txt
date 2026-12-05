@@ -13,4 +13,5 @@ python-multipart==0.0.34
 PyJWT==2.15.1
 bcrypt==4.2.1
 openpyxl==3.1.5
+httpx==0.28.0
 sentry-sdk==3.0.2

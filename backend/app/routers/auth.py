@@ -37,7 +37,12 @@ from app.schemas.auth import (
 )
 from app.services.audit_service import client_ip, write_audit_log
 from app.services.ingestion.normalizer import validate_gstin
-from app.services.account_tokens import issue_token, redeem_token, reset_email, verify_email
+from app.services.account_tokens import (
+    issue_token,
+    redeem_token,
+    reset_email_bundle,
+    verify_email_bundle,
+)
 from app.services.email import send_email
 from app.services.login_throttle import login_throttle, reset_throttle, signup_throttle
 
@@ -240,8 +245,8 @@ async def register(
     raw = await issue_token(db, user, PURPOSE_VERIFY_EMAIL, ip)
     await db.commit()
     await db.refresh(user)
-    subject, body = verify_email(user, tenant.name, raw)
-    background.add_task(send_email, user.email, subject, body)
+    subject, body, html_body = verify_email_bundle(user, tenant.name, raw)
+    background.add_task(send_email, user.email, subject, body, html_body)
     return _issue_token(user)
 
 
@@ -318,8 +323,8 @@ async def forgot_password(
     ).all()
     for user, firm in rows:
         raw = await issue_token(db, user, PURPOSE_PASSWORD_RESET, ip)
-        subject, body = reset_email(user, firm, raw)
-        background.add_task(send_email, user.email, subject, body)
+        subject, body, html_body = reset_email_bundle(user, firm, raw)
+        background.add_task(send_email, user.email, subject, body, html_body)
     await db.commit()
     return MessageResponse(message=_FORGOT_REPLY)
 
@@ -391,12 +396,17 @@ async def resend_verification(
     if current_user.email_verified_at is not None:
         return MessageResponse(message="Your email address is already confirmed.")
     ip = client_ip(request) or "unknown"
-    if reset_throttle.retry_after(ip, f"verify:{current_user.email}"):
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Please wait before requesting another email.")
+    retry_after = reset_throttle.retry_after(ip, f"verify:{current_user.email}")
+    if retry_after:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Please wait before requesting another email.",
+            headers={"Retry-After": str(retry_after)},
+        )
     reset_throttle.record_failure(ip, f"verify:{current_user.email}")
     firm = (await db.execute(select(Tenant.name).where(Tenant.id == current_user.tenant_id))).scalar_one()
     raw = await issue_token(db, current_user, PURPOSE_VERIFY_EMAIL, ip)
     await db.commit()
-    subject, body = verify_email(current_user, firm, raw)
-    background.add_task(send_email, current_user.email, subject, body)
+    subject, body, html_body = verify_email_bundle(current_user, firm, raw)
+    background.add_task(send_email, current_user.email, subject, body, html_body)
     return MessageResponse(message=f"We have sent a new confirmation link to {current_user.email}.")

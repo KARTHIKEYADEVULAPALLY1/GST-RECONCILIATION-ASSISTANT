@@ -187,3 +187,171 @@ def test_error_monitoring_off_without_dsn_and_private_when_on(monkeypatch):
     assert main.init_error_monitoring() is True
     assert captured["send_default_pii"] is False and captured["include_local_variables"] is False
     assert captured["max_request_body_size"] == "never" and captured["release"].endswith(APP_VERSION)
+
+
+async def test_email_templates_multipart_and_escaping(client, db_session, monkeypatch):
+    monkeypatch.setattr(settings, "APP_BASE_URL", "https://gst-reconciliation-assistant.vercel.app")
+    res = await client.post(
+        "/api/auth/register",
+        json={
+            "firm_name": "Mehta & <Tax> LLP",
+            "full_name": "Rohan <Admin>",
+            "email": "rohan@mehta.in",
+            "password": "Str0ngPass!",
+        },
+    )
+    assert res.status_code == 201
+    verify_mail = email_service.outbox[-1]
+    assert verify_mail.html_body is not None
+    assert "GST Reconciliation Assistant" in verify_mail.html_body
+    assert "https://gst-reconciliation-assistant.vercel.app/verify-email?token=" in verify_mail.body
+    assert "https://gst-reconciliation-assistant.vercel.app/verify-email?token=" in verify_mail.html_body
+    assert "48 hours" in verify_mail.html_body and "48 hours" in verify_mail.body
+    assert "Confirm Email Address" in verify_mail.html_body
+    assert "Security notice" in verify_mail.html_body
+    # User-supplied values must be HTML-escaped
+    assert "&lt;Admin&gt;" in verify_mail.html_body
+    assert "<Admin>" not in verify_mail.html_body
+
+    await client.post("/api/auth/forgot-password", json={"email": "rohan@mehta.in"})
+    reset_mail = email_service.outbox[-1]
+    assert reset_mail.html_body is not None
+    assert "https://gst-reconciliation-assistant.vercel.app/reset-password?token=" in reset_mail.html_body
+    assert "60 minutes" in reset_mail.html_body and "60 minutes" in reset_mail.body
+    assert "Reset Password" in reset_mail.html_body
+
+
+async def test_resend_verification_rate_limit(client):
+    res = await client.post(
+        "/api/auth/register",
+        json={
+            "firm_name": "Limit Firm",
+            "full_name": "Neha Shah",
+            "email": "neha@limit.in",
+            "password": "Str0ngPass!",
+        },
+    )
+    assert res.status_code == 201
+    headers = {"Authorization": f"Bearer {res.json()['access_token']}"}
+    for _ in range(settings.PASSWORD_RESET_MAX_PER_HOUR):
+        ok = await client.post("/api/auth/resend-verification", headers=headers)
+        assert ok.status_code == 200
+    limited = await client.post("/api/auth/resend-verification", headers=headers)
+    assert limited.status_code == 429
+    assert "Retry-After" in limited.headers
+
+
+async def test_resend_https_api_driver_and_autodetect(monkeypatch):
+    import httpx
+
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["auth"] = request.headers.get("Authorization")
+        captured["json"] = request.content.decode("utf-8")
+        return httpx.Response(200, json={"id": "email_123"})
+
+    transport = httpx.MockTransport(handler)
+    real_async_client = httpx.AsyncClient
+
+    class PatchedAsyncClient(real_async_client):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = transport
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", PatchedAsyncClient)
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", None)
+    monkeypatch.setattr(settings, "EMAIL_BACKEND", None)
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test_secret_key")
+    monkeypatch.setattr(settings, "EMAIL_FROM", "GST Reconciliation Assistant <no-reply@example.com>")
+
+    assert settings.email_provider == "resend"
+    sent = await email_service.send_email(
+        "ca@example.com",
+        "Reset Password",
+        "Plain body",
+        html_body="<p>HTML body</p>",
+    )
+    assert sent is True
+    assert captured["url"] == "https://api.resend.com/emails"
+    assert captured["auth"] == "Bearer re_test_secret_key"
+    assert '"html": "<p>HTML body</p>"' in captured["json"] or '"html":"<p>HTML body</p>"' in captured["json"]
+
+
+async def test_resend_https_api_error_returns_false(monkeypatch):
+    import httpx
+
+    def fail_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(422, json={"message": "Invalid from address"})
+
+    transport = httpx.MockTransport(fail_handler)
+    real_async_client = httpx.AsyncClient
+
+    class PatchedAsyncClient(real_async_client):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = transport
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", PatchedAsyncClient)
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "resend")
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test_secret_key")
+
+    assert await email_service.send_email("ca@example.com", "Test", "Plain") is False
+
+
+async def test_console_fallback_and_production_startup_warning(monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", None)
+    monkeypatch.setattr(settings, "EMAIL_BACKEND", None)
+    monkeypatch.setattr(settings, "RESEND_API_KEY", None)
+    monkeypatch.setattr(settings, "SMTP_HOST", None)
+
+    assert settings.email_provider == "console"
+    with caplog.at_level(logging.INFO, logger="app.email"):
+        ok = await email_service.send_email("dev@example.com", "Verify", "Click https://app/verify-email?token=abc")
+    assert ok is True
+    assert any("EMAIL (console backend, not sent)" in rec.message and "token=abc" in rec.message for rec in caplog.records)
+
+    caplog.clear()
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    with caplog.at_level(logging.WARNING, logger="app.email"):
+        provider = email_service.log_email_configuration()
+    assert provider == "console"
+    assert any(rec.levelno == logging.WARNING and "console" in rec.message.lower() for rec in caplog.records)
+
+
+async def test_smtp_multipart_and_timeout(monkeypatch):
+    controller_mod = pytest.importorskip("aiosmtpd.controller")
+    received: list = []
+
+    class Handler:
+        async def handle_DATA(self, server, session, envelope):
+            received.append(envelope)
+            return "250 OK"
+
+    port = _free_port()
+    controller = controller_mod.Controller(Handler(), hostname="127.0.0.1", port=port)
+    controller.start()
+    try:
+        monkeypatch.setattr(settings, "EMAIL_PROVIDER", "smtp")
+        monkeypatch.setattr(settings, "SMTP_HOST", "127.0.0.1")
+        monkeypatch.setattr(settings, "SMTP_PORT", port)
+        monkeypatch.setattr(settings, "SMTP_SECURITY", "none")
+        monkeypatch.setattr(settings, "SMTP_TIMEOUT_SECONDS", 15)
+        monkeypatch.setattr(settings, "EMAIL_FROM", "GST Assistant <no-reply@example.com>")
+        ok = await email_service.send_email(
+            "ca@example.com",
+            "Multipart Test",
+            "Plain text link",
+            html_body="<html><body><a href='https://example.com'>Click</a></body></html>",
+        )
+        assert ok is True
+    finally:
+        controller.stop()
+    content = received[0].content.decode()
+    assert "Content-Type: text/plain" in content
+    assert "Content-Type: text/html" in content
+    assert "Plain text link" in content
+    assert "https://example.com" in content
