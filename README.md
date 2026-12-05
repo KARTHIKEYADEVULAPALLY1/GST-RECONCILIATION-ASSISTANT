@@ -155,12 +155,12 @@ Configured via [`docker-compose.prod.yml`](docker-compose.prod.yml), [`docker-co
 
 ```mermaid
 flowchart LR
-    Browser["Browser Client"] -->|"HTTPS 443"| Caddy["Caddy 2 - Automatic Let's Encrypt TLS"]
+    Browser["Browser Client"] -->|"HTTPS 443"| Caddy["Caddy 2 - Automatic TLS Certificates"]
     Caddy -->|"Internal HTTP"| Nginx["nginx 1.27 Container - SPA & /api Proxy"]
-    Nginx -->|"Proxy Pass :8000"| API["FastAPI Backend Container - Multi-Worker Uvicorn"]
+    Nginx -->|"Proxy Pass Port 8000"| API["FastAPI Backend Container - Multi-Worker Uvicorn"]
     API -->|"SQLAlchemy Async"| PG[("PostgreSQL 16 Container")]
     Retention["Retention Worker Container"] -->|"Scheduled Retention Job"| PG
-    Backup["db-backup Container"] -->|"Daily Compressed pg_dump"| Vol[("./backups Host Directory")]
+    Backup["db-backup Container"] -->|"Daily Compressed pg_dump"| Vol[("Host backups Directory")]
 ```
 
 ---
@@ -169,7 +169,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Setup["Sign In -> Select Client GSTIN -> Create Monthly Session"] --> Upload["Upload Purchase Register & GSTR-2B B2B/CDNR"]
+    Setup["Sign In, Select Client GSTIN, Create Monthly Session"] --> Upload["Upload Purchase Register & GSTR-2B B2B/CDNR"]
     Upload --> Guards["ZIP/XML Safety Bounds + Portal GSTIN Verification"]
     Guards -->|"Mismatch or Unsafe File"| Reject["Reject Upload with Descriptive Error"]
     Guards -->|"Valid Records Persisted in Batches"| Run["Run Deterministic Matching Engine in asyncio.to_thread"]
@@ -177,7 +177,7 @@ flowchart TD
     Run --> Flagged["Amount Mismatch / PR-Only / GSTR2B-Only / Duplicates"]
     Flagged --> Suggest["Compute Heuristic Suggestions - Same GSTIN & Doc Type"]
     Suggest --> Review["Reviewer Accept / Reject / Undo / Manual Link"]
-    Clean --> SignOff["Session Sign-Off -> Complete & Lock"]
+    Clean --> SignOff["Session Sign-Off - Complete & Lock"]
     Review --> SignOff
     SignOff --> Outputs["Export Reconciliation Workbook, Supplier Follow-Ups, IMS List & Audit Logs"]
 ```
