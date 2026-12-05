@@ -355,3 +355,97 @@ async def test_smtp_multipart_and_timeout(monkeypatch):
     assert "Content-Type: text/html" in content
     assert "Plain text link" in content
     assert "https://example.com" in content
+
+
+async def test_brevo_https_api_driver_autodetect_and_from_parsing(monkeypatch, caplog):
+    import json
+    import logging
+    import httpx
+
+    requests_seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests_seen.append(
+            {
+                "url": str(request.url),
+                "api_key": request.headers.get("api-key"),
+                "payload": json.loads(request.content.decode("utf-8")),
+            }
+        )
+        return httpx.Response(201, json={"messageId": "<msg-1@brevo>"})
+
+    transport = httpx.MockTransport(handler)
+    real_async_client = httpx.AsyncClient
+
+    class PatchedAsyncClient(real_async_client):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = transport
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", PatchedAsyncClient)
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", None)
+    monkeypatch.setattr(settings, "EMAIL_BACKEND", None)
+    monkeypatch.setattr(settings, "RESEND_API_KEY", None)
+    monkeypatch.setattr(settings, "BREVO_API_KEY", "xkeysib-secret-brevo-key")
+    monkeypatch.setattr(settings, "EMAIL_FROM", "GST Reconciliation Assistant <no-reply@gst.example.com>")
+
+    assert settings.email_provider == "brevo"
+
+    with caplog.at_level(logging.INFO, logger="app.email"):
+        provider = email_service.log_email_configuration()
+    assert provider == "brevo"
+    assert any("Email provider: brevo (HTTPS API, from=" in rec.message for rec in caplog.records)
+    assert all("xkeysib-secret-brevo-key" not in rec.message for rec in caplog.records)
+
+    # 1. Formatted "Name <email@domain.com>"
+    ok = await email_service.send_email(
+        "ca@example.com",
+        "Verify Email",
+        "Plain body",
+        html_body="<p>HTML body</p>",
+    )
+    assert ok is True
+    assert requests_seen[-1]["url"] == "https://api.brevo.com/v3/smtp/email"
+    assert requests_seen[-1]["api_key"] == "xkeysib-secret-brevo-key"
+    assert requests_seen[-1]["payload"] == {
+        "sender": {"name": "GST Reconciliation Assistant", "email": "no-reply@gst.example.com"},
+        "to": [{"email": "ca@example.com"}],
+        "subject": "Verify Email",
+        "textContent": "Plain body",
+        "htmlContent": "<p>HTML body</p>",
+    }
+
+    # 2. Plain "email@domain.com"
+    monkeypatch.setattr(settings, "EMAIL_FROM", "alerts@gst.example.com")
+    ok2 = await email_service.send_email(
+        "partner@example.com",
+        "Reset Password",
+        "Reset plain",
+        html_body="<p>Reset HTML</p>",
+    )
+    assert ok2 is True
+    assert requests_seen[-1]["payload"]["sender"] == {
+        "name": settings.APP_NAME,
+        "email": "alerts@gst.example.com",
+    }
+
+
+async def test_brevo_https_api_error_returns_false(monkeypatch):
+    import httpx
+
+    def fail_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"code": "unauthorized", "message": "Key not found"})
+
+    transport = httpx.MockTransport(fail_handler)
+    real_async_client = httpx.AsyncClient
+
+    class PatchedAsyncClient(real_async_client):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = transport
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", PatchedAsyncClient)
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "brevo")
+    monkeypatch.setattr(settings, "BREVO_API_KEY", "xkeysib-bad-key")
+
+    assert await email_service.send_email("ca@example.com", "Test", "Plain", html_body="<p>HTML</p>") is False

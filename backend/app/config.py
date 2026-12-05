@@ -71,11 +71,14 @@ class Settings(BaseSettings):
     # Public URL of the web app, used in links inside emails (reset / verify).
     # Defaults to the first ALLOWED_ORIGINS entry.
     APP_BASE_URL: str | None = None
-    # resend | smtp | console | memory.
-    # Unset: "resend" when RESEND_API_KEY is set, else "smtp" when SMTP_HOST is set, else "console".
+    # brevo | resend | smtp | console | memory.
+    # Unset: "brevo" when BREVO_API_KEY is set, else "resend" when RESEND_API_KEY is set,
+    # else "smtp" when SMTP_HOST is set, else "console".
     # EMAIL_BACKEND is kept as a backwards-compatible alias for EMAIL_PROVIDER.
-    EMAIL_PROVIDER: Literal["resend", "smtp", "console", "memory"] | None = None
-    EMAIL_BACKEND: Literal["resend", "smtp", "console", "memory"] | None = None
+    EMAIL_PROVIDER: Literal["brevo", "resend", "smtp", "console", "memory"] | None = None
+    EMAIL_BACKEND: Literal["brevo", "resend", "smtp", "console", "memory"] | None = None
+    BREVO_API_KEY: str | None = None
+    BREVO_API_URL: str = "https://api.brevo.com/v3/smtp/email"
     RESEND_API_KEY: str | None = None
     RESEND_API_URL: str = "https://api.resend.com/emails"
     SMTP_HOST: str | None = None
@@ -102,6 +105,7 @@ class Settings(BaseSettings):
         "APP_BASE_URL",
         "EMAIL_PROVIDER",
         "EMAIL_BACKEND",
+        "BREVO_API_KEY",
         "RESEND_API_KEY",
         "SMTP_HOST",
         "SMTP_USERNAME",
@@ -142,6 +146,8 @@ class Settings(BaseSettings):
         explicit = self.EMAIL_PROVIDER or self.EMAIL_BACKEND
         if explicit:
             return explicit
+        if self.BREVO_API_KEY:
+            return "brevo"
         if self.RESEND_API_KEY:
             return "resend"
         if self.SMTP_HOST:

@@ -1,11 +1,12 @@
 """Outgoing email with interchangeable delivery drivers.
 
-* ``resend``  – Resend HTTPS API (`https://api.resend.com/emails`) over port 443 via ``httpx.AsyncClient``
-                (recommended on cloud hosts like Render that block outbound SMTP ports).
+* ``brevo``   – Brevo transactional HTTPS API (`https://api.brevo.com/v3/smtp/email`) over port 443
+                via ``httpx.AsyncClient`` (recommended on cloud hosts like Render).
+* ``resend``  – Resend HTTPS API (`https://api.resend.com/emails`) over port 443 via ``httpx.AsyncClient``.
 * ``smtp``    – any SMTP provider (Gmail/Workspace, Zoho Mail, Amazon SES, Brevo, ...) supporting
                 ``ssl`` (port 465), ``starttls`` (port 587), or ``none`` with explicit timeouts.
-* ``console`` – writes the message to the backend log (default when neither ``RESEND_API_KEY`` nor
-                ``SMTP_HOST`` is configured, handy in local development).
+* ``console`` – writes the message to the backend log (default when neither ``BREVO_API_KEY``,
+                ``RESEND_API_KEY``, nor ``SMTP_HOST`` is configured, handy in local development).
 * ``memory``  – keeps messages in ``outbox`` (automated tests).
 
 Sending never raises into the request: failures are logged, and the API answers the same way
@@ -17,7 +18,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from email.message import EmailMessage
-from email.utils import formatdate, make_msgid
+from email.utils import formatdate, make_msgid, parseaddr
 import logging
 import smtplib
 import ssl
@@ -79,6 +80,43 @@ def _send_smtp(msg: EmailMessage) -> None:
             pass
 
 
+def _parse_email_from(raw_from: str) -> tuple[str, str]:
+    """Parse EMAIL_FROM supporting both 'Name <email@domain.com>' and plain 'email@domain.com'."""
+    display_name, email_addr = parseaddr(raw_from)
+    sender_email = email_addr.strip() or raw_from.strip()
+    sender_name = display_name.strip() or settings.APP_NAME
+    return sender_name, sender_email
+
+
+async def _send_brevo(to: str, subject: str, body: str, html_body: str | None = None) -> None:
+    """Deliver an email via the Brevo HTTPS API (port 443)."""
+    if not settings.BREVO_API_KEY:
+        raise ValueError("BREVO_API_KEY is not configured")
+    sender_name, sender_email = _parse_email_from(settings.EMAIL_FROM)
+    payload: dict[str, Any] = {
+        "sender": {"name": sender_name, "email": sender_email},
+        "to": [{"email": to}],
+        "subject": subject,
+        "textContent": body,
+    }
+    if html_body:
+        payload["htmlContent"] = html_body
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        response = await client.post(
+            settings.BREVO_API_URL,
+            headers={
+                "api-key": settings.BREVO_API_KEY,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            json=payload,
+        )
+    if response.status_code >= 400:
+        logger.error("Brevo API delivery failed (HTTP %s): %s", response.status_code, response.text[:500])
+        raise RuntimeError(f"Brevo API returned HTTP {response.status_code}")
+
+
 async def _send_resend(to: str, subject: str, body: str, html_body: str | None = None) -> None:
     """Deliver an email via the Resend HTTPS API (port 443)."""
     if not settings.RESEND_API_KEY:
@@ -109,7 +147,12 @@ async def _send_resend(to: str, subject: str, body: str, html_body: str | None =
 def log_email_configuration() -> str:
     """Log the active email provider at startup without exposing secrets; warn on console fallback in production."""
     provider = settings.email_provider
-    if provider == "resend":
+    if provider == "brevo":
+        if not settings.BREVO_API_KEY:
+            logger.warning("Email provider is 'brevo' but BREVO_API_KEY is missing; outgoing emails will fail.")
+        else:
+            logger.info("Email provider: brevo (HTTPS API, from=%s)", settings.EMAIL_FROM)
+    elif provider == "resend":
         if not settings.RESEND_API_KEY:
             logger.warning("Email provider is 'resend' but RESEND_API_KEY is missing; outgoing emails will fail.")
         else:
@@ -131,7 +174,7 @@ def log_email_configuration() -> str:
     else:
         if settings.is_production:
             logger.warning(
-                "Email provider is 'console' in production — password reset and verification emails will ONLY be logged, not delivered. Configure RESEND_API_KEY or SMTP_HOST."
+                "Email provider is 'console' in production — password reset and verification emails will ONLY be logged, not delivered. Configure BREVO_API_KEY, RESEND_API_KEY, or SMTP_HOST."
             )
         else:
             logger.info("Email provider: console (emails will be logged, not sent)")
@@ -146,6 +189,8 @@ async def send_email(to: str, subject: str, body: str, html_body: str | None = N
             outbox.append(SentEmail(to=to, subject=subject, body=body, html_body=html_body))
         elif provider == "console":
             logger.info("EMAIL (console backend, not sent)\nTo: %s\nSubject: %s\n\n%s", to, subject, body)
+        elif provider == "brevo":
+            await _send_brevo(to, subject, body, html_body=html_body)
         elif provider == "resend":
             await _send_resend(to, subject, body, html_body=html_body)
         else:
