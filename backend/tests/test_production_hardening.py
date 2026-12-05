@@ -12,18 +12,18 @@ import pytest
 from app.config import InsecureConfigurationError, Settings
 from app.db_url import build_async_database_config
 from app.models.reconciliation import MatchStatus
-from app.models.user import UserRole
 from app.schemas.ims import ImsActionList, ImsItem, ImsSummary
 from app.services.ingestion.normalizer import parse_date
 from app.services.matching.engine import MatchInput, ReconciliationEngine
-from app.services.reporting.excel_generator import generate_reconciliation_report, sanitize_excel_text
+from app.services.reporting.excel_generator import generate_reconciliation_report
 from app.services.reporting.ims_workbook import build_ims_workbook
+from app.services.reporting.safe_excel import sanitize_excel_text
 from app.services.reporting.supplier_followup import (
     FollowUpItem,
     SupplierFollowUp,
     build_followup_workbook,
 )
-from tests.conftest import add_user, create_tenant_with_user, login, make_excel_bytes, new_client
+from tests.conftest import add_user, create_tenant_with_user, login, new_client
 
 
 # ─── Database URL & Production Config ───────────────────────────────────────────

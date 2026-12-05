@@ -7,7 +7,6 @@ import ssl
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import pytest
 from fastapi import Request
 from sqlalchemy.exc import OperationalError
 

@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 import json
-from typing import Annotated
+from typing import Annotated, Optional
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status

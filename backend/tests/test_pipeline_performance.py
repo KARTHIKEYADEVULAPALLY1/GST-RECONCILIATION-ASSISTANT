@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.config import settings
 from app.database import Base, get_db
 from app.main import app
-from app.routers.reconciliations import _bulk_insert
 from app.services.ingestion.parser import (
     MAX_XLSX_COLUMNS,
     MAX_XLSX_ZIP_ENTRIES,
