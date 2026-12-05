@@ -1,15 +1,16 @@
 """FastAPI application factory and middleware configuration."""
 
 import logging
+import os
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
 
 from app.config import APP_VERSION, settings
-from app.database import AsyncSessionLocal
+from app.database import check_database_health
+from app.db_url import redact_database_url
 from app.middleware.error_handler import (
     generic_exception_handler,
     validation_exception_handler,
@@ -66,6 +67,7 @@ def create_app() -> FastAPI:
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.ALLOWED_ORIGINS,
+        allow_origin_regex=settings.ALLOWED_ORIGIN_REGEX,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
@@ -91,19 +93,29 @@ def create_app() -> FastAPI:
 
     @application.get("/api/health/ready", tags=["Health"], summary="Readiness probe (checks database)")
     async def readiness_check():
-        try:
-            async with AsyncSessionLocal() as session:
-                await session.execute(text("SELECT 1"))
-        except Exception:  # pragma: no cover - exercised only when the DB is down
-            logger.exception("Readiness check failed: database unreachable")
+        if not await check_database_health():
             return JSONResponse(status_code=503, content={"status": "unavailable", "database": "down"})
         return {"status": "ok", "database": "up"}
 
     logger.info(
-        "Starting %s v%s (environment=%s, docs=%s)",
-        settings.APP_NAME, APP_VERSION, settings.ENVIRONMENT, "on" if docs else "off",
+        "Starting %s v%s (environment=%s, docs=%s, db=%s)",
+        settings.APP_NAME,
+        APP_VERSION,
+        settings.ENVIRONMENT,
+        "on" if docs else "off",
+        redact_database_url(settings.DATABASE_URL),
     )
     log_email_configuration()
+    try:
+        workers = int(os.environ.get("UVICORN_WORKERS", "1") or "1")
+    except ValueError:
+        workers = 1
+    if settings.is_production and workers > 1:
+        logger.warning(
+            "UVICORN_WORKERS=%d: in-process auth rate limits are enforced per worker process; "
+            "configure reverse-proxy rate limiting or set UVICORN_WORKERS=1 for strict single-bucket limits.",
+            workers,
+        )
     return application
 
 

@@ -239,12 +239,23 @@ export interface PaginatedMatchResults {
   total_pages: number;
 }
 
+export interface SessionDashboardStats {
+  total: number;
+  draft: number;
+  files_uploaded: number;
+  matching_in_progress: number;
+  review_pending: number;
+  completed: number;
+  ready_to_match: number;
+}
+
 export interface PaginatedSessions {
   items: ReconciliationSession[];
   total: number;
   page: number;
   page_size: number;
   total_pages: number;
+  stats?: SessionDashboardStats | null;
 }
 
 export interface AuditLog {

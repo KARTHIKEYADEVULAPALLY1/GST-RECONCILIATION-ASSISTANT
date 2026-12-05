@@ -29,9 +29,9 @@ ALL_REPORT_SECTIONS: tuple[str, ...] = (
 
 
 class ReportGenerateRequest(BaseModel):
-    """Which workbook tabs to include. ``None`` / empty means every section.
+    """Which workbook tabs to include.
 
-    The "Summary" and "All Records" tabs are always included.
+    ``None`` (omitted) includes every optional section; ``[]`` includes only "Summary" and "All Records".
     """
 
     sections: list[ReportSection] | None = None

@@ -52,11 +52,12 @@ async def _with_stats(db: AsyncSession, clients: list[Client]) -> list[ClientRes
     if not clients:
         return []
     ids = [c.id for c in clients]
+    tenant_id = clients[0].tenant_id
     period_key = ReconciliationSession.period_year * 100 + ReconciliationSession.period_month
     rows = (
         await db.execute(
             select(ReconciliationSession.client_id, func.count(ReconciliationSession.id), func.max(period_key))
-            .where(ReconciliationSession.client_id.in_(ids))
+            .where(ReconciliationSession.client_id.in_(ids), ReconciliationSession.tenant_id == tenant_id)
             .group_by(ReconciliationSession.client_id)
         )
     ).all()
@@ -154,7 +155,12 @@ async def update_client(
         _check_gstin(changes["gstin"])
         await _ensure_unique_gstin(db, current_user.tenant_id, changes["gstin"], exclude=client.id)
         has_sessions = (
-            await db.execute(select(func.count(ReconciliationSession.id)).where(ReconciliationSession.client_id == client.id))
+            await db.execute(
+                select(func.count(ReconciliationSession.id)).where(
+                    ReconciliationSession.client_id == client.id,
+                    ReconciliationSession.tenant_id == current_user.tenant_id,
+                )
+            )
         ).scalar_one()
         if has_sessions and client.gstin:
             raise HTTPException(
@@ -197,7 +203,12 @@ async def delete_client(
     """Delete a client that has no sessions (Admin only). Clients with history are archived instead."""
     client = await get_client_or_404(db, client_id, current_user.tenant_id)
     count = (
-        await db.execute(select(func.count(ReconciliationSession.id)).where(ReconciliationSession.client_id == client.id))
+        await db.execute(
+            select(func.count(ReconciliationSession.id)).where(
+                ReconciliationSession.client_id == client.id,
+                ReconciliationSession.tenant_id == current_user.tenant_id,
+            )
+        )
     ).scalar_one()
     if count:
         raise HTTPException(

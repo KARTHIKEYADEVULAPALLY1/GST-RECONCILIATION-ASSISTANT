@@ -72,6 +72,18 @@ class UploadResponse(SessionResponse):
     notices: list[str] = []
 
 
+class SessionDashboardStats(BaseModel):
+    """Tenant-wide (or client-filtered) aggregate session counts computed via SQL GROUP BY."""
+
+    total: int = 0
+    draft: int = 0
+    files_uploaded: int = 0
+    matching_in_progress: int = 0
+    review_pending: int = 0
+    completed: int = 0
+    ready_to_match: int = 0
+
+
 class PaginatedSessions(BaseModel):
     """Paginated list of reconciliation sessions."""
 
@@ -80,6 +92,7 @@ class PaginatedSessions(BaseModel):
     page: int
     page_size: int
     total_pages: int
+    stats: SessionDashboardStats | None = None
 
 
 class PRRecordSummary(BaseModel):

@@ -28,6 +28,7 @@ from app.schemas.auth import (
 )
 from app.services.audit_service import client_ip, write_audit_log
 from app.services.ingestion.normalizer import validate_gstin
+from app.services.login_throttle import signup_throttle
 
 router = APIRouter()
 
@@ -35,6 +36,7 @@ router = APIRouter()
 @router.post("/", response_model=TenantResponse, status_code=status.HTTP_201_CREATED, summary="Create new tenant")
 async def create_tenant(
     payload: TenantCreate,
+    request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> TenantResponse:
     """Provision a new tenant organization.
@@ -47,6 +49,15 @@ async def create_tenant(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tenant self-registration is disabled on this server",
         )
+    ip = client_ip(request) or "unknown"
+    retry_after = signup_throttle.retry_after(ip, "signup")
+    if retry_after:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many sign-up attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    signup_throttle.record_failure(ip, "signup")
     if payload.gstin and not validate_gstin(payload.gstin):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

@@ -7,8 +7,10 @@ from typing import Any
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
 
 from app.schemas.ims import ImsActionList
+from app.services.reporting.safe_excel import safe_text_cell
 
 _HEADER_FILL = PatternFill(start_color="1E2A3A", end_color="1E2A3A", fill_type="solid")
 _HEADER_FONT = Font(color="FFFFFF", bold=True)
@@ -38,19 +40,12 @@ ITEM_COLUMNS = [
 
 
 def _c(ws, value: Any, *, font=None, fill=None, fmt=None) -> WriteOnlyCell:
-    cell = WriteOnlyCell(ws, value=value)
-    if font:
-        cell.font = font
-    if fill:
-        cell.fill = fill
-    if fmt:
-        cell.number_format = fmt
-    return cell
+    return safe_text_cell(ws, value, font=font, fill=fill, number_format=fmt)
 
 
 def _widths(ws, widths: list[int]) -> None:
     for idx, w in enumerate(widths, start=1):
-        ws.column_dimensions[chr(64 + idx)].width = w
+        ws.column_dimensions[get_column_letter(idx)].width = w
 
 
 SOURCE_LABEL = {

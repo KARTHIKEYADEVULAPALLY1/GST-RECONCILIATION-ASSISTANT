@@ -29,6 +29,7 @@ from sqlalchemy import func, select  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 from app.config import settings  # noqa: E402
+from app.db_url import build_async_database_config  # noqa: E402
 from app.dependencies.auth import get_password_hash  # noqa: E402
 from app.models.client import Client  # noqa: E402
 from app.models.tenant import Tenant  # noqa: E402
@@ -68,7 +69,8 @@ def planned_users() -> list[tuple[str, str, str, UserRole, bool]]:
 
 async def seed(reset_passwords: bool) -> None:
     tenant_name = os.environ.get("SEED_TENANT_NAME", "Demo CA Firm")
-    engine = create_async_engine(settings.DATABASE_URL, echo=False)
+    db_url, connect_args = build_async_database_config(settings.DATABASE_URL)
+    engine = create_async_engine(db_url, echo=False, connect_args=connect_args)
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 
     async with session_factory() as db:

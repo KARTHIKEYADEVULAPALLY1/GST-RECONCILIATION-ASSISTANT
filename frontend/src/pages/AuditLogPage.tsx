@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -13,6 +13,7 @@ import {
   Activity,
 } from 'lucide-react';
 import { auditApi } from '../api/client';
+import { AUDIT_ACTION_GROUPS } from '../api/config';
 import { formatDateTime, formatId } from '../utils/format';
 import type { AuditLog } from '../types';
 
@@ -22,11 +23,20 @@ export default function AuditLogPage() {
   const [actionFilter, setActionFilter] = useState<string>('all');
   const [expandedLogIds, setExpandedLogIds] = useState<Set<string>>(new Set());
 
-  const { data: logsData, isLoading } = useQuery({
-    queryKey: ['audit-logs', sessionId, currentPage],
-    queryFn: () => auditApi.sessionLogs(sessionId, currentPage),
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [sessionId]);
+
+  const { data: logsData, isLoading, isFetching } = useQuery({
+    queryKey: ['audit-logs', sessionId, currentPage, actionFilter],
+    queryFn: () => auditApi.sessionLogs(sessionId, currentPage, actionFilter),
     enabled: Boolean(sessionId),
   });
+
+  const handleActionFilterChange = (nextAction: string) => {
+    setActionFilter(nextAction);
+    setCurrentPage(1);
+  };
 
   const toggleExpand = (id: string) => {
     setExpandedLogIds((prev) => {
@@ -38,10 +48,7 @@ export default function AuditLogPage() {
   };
 
   const logs = logsData?.items || [];
-  const filteredLogs = logs.filter((log) => {
-    if (actionFilter === 'all') return true;
-    return log.action.toLowerCase().includes(actionFilter.toLowerCase());
-  });
+  const totalPages = Math.max(logsData?.total_pages ?? 0, 1);
 
   const formatActionVerb = (action: string) => {
     const formatted = action.replace(/_/g, ' ').toUpperCase();
@@ -50,11 +57,11 @@ export default function AuditLogPage() {
 
   const getActionBadgeColor = (action: string) => {
     const act = action.toLowerCase();
-    if (act.includes('accept')) return 'bg-green-100 text-green-800 border-green-200';
-    if (act.includes('reject')) return 'bg-red-100 text-red-800 border-red-200';
-    if (act.includes('link')) return 'bg-blue-100 text-blue-800 border-blue-200';
-    if (act.includes('upload')) return 'bg-purple-100 text-purple-800 border-purple-200';
-    if (act.includes('match')) return 'bg-indigo-100 text-indigo-800 border-indigo-200';
+    if (act.includes('accept') || act.includes('completed')) return 'bg-green-100 text-green-800 border-green-200';
+    if (act.includes('reject') || act.includes('delete') || act.includes('hold_set')) return 'bg-red-100 text-red-800 border-red-200';
+    if (act.includes('link') || act.includes('report') || act.includes('ims')) return 'bg-blue-100 text-blue-800 border-blue-200';
+    if (act.includes('upload') || act.includes('created')) return 'bg-purple-100 text-purple-800 border-purple-200';
+    if (act.includes('match') || act.includes('reopened')) return 'bg-indigo-100 text-indigo-800 border-indigo-200';
     return 'bg-gray-100 text-gray-800 border-gray-200';
   };
 
@@ -101,16 +108,21 @@ export default function AuditLogPage() {
         <div className="flex items-center gap-2">
           <Filter className="w-4 h-4 text-gray-400" />
           <select
+            aria-label="Filter audit events by action"
             value={actionFilter}
-            onChange={(e) => setActionFilter(e.target.value)}
+            onChange={(e) => handleActionFilterChange(e.target.value)}
             className="px-3 py-1.5 text-xs bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-700"
           >
             <option value="all">All Actions</option>
-            <option value="accept">Approvals (Accept)</option>
-            <option value="reject">Disputes (Reject)</option>
-            <option value="link">Manual Linkages</option>
-            <option value="upload">Data Uploads</option>
-            <option value="match">Matching Executions</option>
+            {AUDIT_ACTION_GROUPS.map((group) => (
+              <optgroup key={group.label} label={group.label}>
+                {group.options.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
           </select>
         </div>
       </div>
@@ -129,7 +141,7 @@ export default function AuditLogPage() {
               </div>
             ))}
           </div>
-        ) : filteredLogs.length === 0 ? (
+        ) : logs.length === 0 ? (
           <div className="py-16 text-center text-gray-500">
             <History className="w-10 h-10 mx-auto text-gray-300 stroke-1 mb-2" />
             <h4 className="text-sm font-semibold text-gray-700">No audit events recorded</h4>
@@ -139,7 +151,7 @@ export default function AuditLogPage() {
           </div>
         ) : (
           <div className="relative pl-6 space-y-8 before:absolute before:left-3 before:top-2 before:bottom-2 before:w-0.5 before:bg-gray-200">
-            {filteredLogs.map((log: AuditLog) => {
+            {logs.map((log: AuditLog) => {
               const isExpanded = expandedLogIds.has(log.id);
               const hasDiff = Boolean(log.old_value || log.new_value);
 
@@ -235,23 +247,26 @@ export default function AuditLogPage() {
         )}
 
         {/* Pagination */}
-        {logsData && logsData.total > 20 && (
+        {logsData && logsData.total > 0 && (
           <div className="pt-6 mt-6 border-t border-gray-200 flex items-center justify-between text-xs text-gray-600">
             <div>Total recorded events: <strong>{logsData.total}</strong></div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={currentPage <= 1}
-                onClick={() => setCurrentPage((p) => p - 1)}
+                disabled={currentPage <= 1 || isFetching}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                 className="px-3 py-1.5 border rounded hover:bg-gray-50 disabled:opacity-50"
               >
                 Previous
               </button>
-              <span className="font-mono">{currentPage}</span>
+              <span className="font-mono">
+                Page {currentPage} of {totalPages}
+              </span>
               <button
                 type="button"
+                disabled={currentPage >= totalPages || isFetching}
                 onClick={() => setCurrentPage((p) => p + 1)}
-                className="px-3 py-1.5 border rounded hover:bg-gray-50"
+                className="px-3 py-1.5 border rounded hover:bg-gray-50 disabled:opacity-50"
               >
                 Next
               </button>

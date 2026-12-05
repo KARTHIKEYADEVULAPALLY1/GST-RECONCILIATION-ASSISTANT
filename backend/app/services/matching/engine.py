@@ -138,18 +138,26 @@ class ReconciliationEngine:
                     f"Tax difference: {RUPEE}{tax_diff} (PR: {RUPEE}{pr_tax}, GSTR-2B: {RUPEE}{g_tax})"
                 )
 
-        # Tax-head check: same total but charged under a different head (IGST vs CGST+SGST).
-        if status != MatchStatus.AMOUNT_MISMATCH and pr.has_tax_heads and g.has_tax_heads:
+        # Tax-head check: catch IGST vs CGST+SGST or CGST vs SGST swaps and cess discrepancies.
+        if pr.has_tax_heads and g.has_tax_heads:
             pr_igst, g_igst = norm(pr.igst), norm(g.igst)
-            pr_local = norm(pr.cgst) + norm(pr.sgst)
-            g_local = norm(g.cgst) + norm(g.sgst)
+            pr_cgst, g_cgst = norm(pr.cgst), norm(g.cgst)
+            pr_sgst, g_sgst = norm(pr.sgst), norm(g.sgst)
+            pr_local = pr_cgst + pr_sgst
+            g_local = g_cgst + g_sgst
             if not (self._within(pr_igst, g_igst) and self._within(pr_local, g_local)):
                 status = MatchStatus.AMOUNT_MISMATCH
                 notes.append(
                     f"Tax head mismatch: PR IGST {RUPEE}{pr_igst} / CGST+SGST {RUPEE}{pr_local} vs "
                     f"GSTR-2B IGST {RUPEE}{g_igst} / CGST+SGST {RUPEE}{g_local} (check place of supply)"
                 )
-            elif not self._within(norm(pr.cess), norm(g.cess)):
+            elif not (self._within(pr_cgst, g_cgst) and self._within(pr_sgst, g_sgst)):
+                status = MatchStatus.AMOUNT_MISMATCH
+                notes.append(
+                    f"CGST/SGST split mismatch: PR CGST {RUPEE}{pr_cgst} / SGST {RUPEE}{pr_sgst} vs "
+                    f"GSTR-2B CGST {RUPEE}{g_cgst} / SGST {RUPEE}{g_sgst}"
+                )
+            if not self._within(norm(pr.cess), norm(g.cess)):
                 status = MatchStatus.AMOUNT_MISMATCH
                 notes.append(f"Cess difference: PR {RUPEE}{norm(pr.cess)} vs GSTR-2B {RUPEE}{norm(g.cess)}")
 

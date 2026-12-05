@@ -80,13 +80,16 @@ def parse_date(raw: Any) -> Optional[date]:
     if raw is None:
         return None
 
-    # Handle Excel numeric date serials
+    # Handle Excel numeric date serials (1900-01-01 to ~2199-12-31)
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         if math.isnan(raw) or math.isinf(raw):
             return None
+        serial = int(raw)
+        if serial < 1 or serial > 109572:
+            return None
         try:
             excel_epoch = date(1899, 12, 30)
-            return excel_epoch + timedelta(days=int(raw))
+            return excel_epoch + timedelta(days=serial)
         except (ValueError, OverflowError):
             return None
 

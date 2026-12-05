@@ -1,8 +1,10 @@
 """Reconciliation sessions: creation, file uploads, matching, results, summary and sign-off."""
 
+import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import PurePath
+from types import SimpleNamespace
 from typing import Annotated, Any, Optional
 from uuid import UUID
 
@@ -16,6 +18,7 @@ from app.config import settings
 from app.database import get_db
 from app.dependencies.auth import get_current_user, require_admin, require_reviewer_or_admin
 from app.models.audit import AuditAction
+from app.models.client import Client
 from app.models.reconciliation import (
     GSTR2BRecord,
     MatchResult,
@@ -31,6 +34,7 @@ from app.schemas.reconciliation import (
     PaginatedMatchResults,
     PaginatedSessions,
     SessionCreate,
+    SessionDashboardStats,
     SessionResponse,
     SessionSummary,
     UploadResponse,
@@ -65,6 +69,19 @@ router = APIRouter()
 MAX_STORED_IMPORT_ERRORS = 500
 MAX_RETURNED_IMPORT_ERRORS = 500
 _READ_CHUNK = 1024 * 1024
+
+
+async def _bulk_insert(
+    db: AsyncSession,
+    model: Any,
+    rows: list[dict[str, Any]],
+    *,
+    batch_size: Optional[int] = None,
+) -> None:
+    """Insert rows in configurable bounded chunks to stay below DB bind-parameter limits."""
+    step = max(1, batch_size if batch_size is not None else settings.DB_INSERT_BATCH_SIZE)
+    for start in range(0, len(rows), step):
+        await db.execute(insert(model), rows[start : start + step])
 
 
 # ─── Sessions ───────────────────────────────────────────────────────────────────────────
@@ -137,6 +154,51 @@ async def create_session(
     return SessionResponse.model_validate(session)
 
 
+async def _compute_session_dashboard_stats(
+    db: AsyncSession,
+    tenant_id: UUID,
+    client_id: Optional[UUID] = None,
+) -> SessionDashboardStats:
+    """Compute exact session status totals via a single SQL GROUP BY without loading rows."""
+    scope = [ReconciliationSession.tenant_id == tenant_id]
+    if client_id is not None:
+        scope.append(ReconciliationSession.client_id == client_id)
+
+    rows = (
+        await db.execute(
+            select(ReconciliationSession.status, func.count(ReconciliationSession.id))
+            .where(*scope)
+            .group_by(ReconciliationSession.status)
+        )
+    ).all()
+
+    counts: dict[SessionStatus, int] = {status_val: count for status_val, count in rows}
+    draft = counts.get(SessionStatus.DRAFT, 0)
+    files_uploaded = counts.get(SessionStatus.FILES_UPLOADED, 0)
+    matching_in_progress = counts.get(SessionStatus.MATCHING_IN_PROGRESS, 0)
+    review_pending = counts.get(SessionStatus.REVIEW_PENDING, 0)
+    completed = counts.get(SessionStatus.COMPLETED, 0)
+    return SessionDashboardStats(
+        total=sum(counts.values()),
+        draft=draft,
+        files_uploaded=files_uploaded,
+        matching_in_progress=matching_in_progress,
+        review_pending=review_pending,
+        completed=completed,
+        ready_to_match=files_uploaded + matching_in_progress,
+    )
+
+
+@router.get("/sessions/stats", response_model=SessionDashboardStats, summary="Aggregate dashboard session KPIs")
+async def get_session_dashboard_stats(
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    client_id: Optional[UUID] = Query(None, description="Only count sessions for this client"),
+) -> SessionDashboardStats:
+    """Return accurate tenant-scoped session counts across all pages using SQL aggregation."""
+    return await _compute_session_dashboard_stats(db, current_user.tenant_id, client_id=client_id)
+
+
 @router.get("/sessions", response_model=PaginatedSessions, summary="List sessions")
 async def list_sessions(
     current_user: Annotated[User, Depends(get_current_user)],
@@ -144,17 +206,32 @@ async def list_sessions(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     client_id: Optional[UUID] = Query(None, description="Only sessions for this client"),
+    search: Optional[str] = Query(None, max_length=100, description="Search session name, client name, or client GSTIN"),
 ) -> PaginatedSessions:
     """Paginated reconciliation sessions for the tenant, newest period first."""
     scope = [ReconciliationSession.tenant_id == current_user.tenant_id]
     if client_id is not None:
         scope.append(ReconciliationSession.client_id == client_id)
-    total = (await db.execute(select(func.count(ReconciliationSession.id)).where(*scope))).scalar_one()
+
+    base_query = select(ReconciliationSession).where(*scope)
+    if search and search.strip():
+        escaped = search.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        term = f"%{escaped}%"
+        base_query = base_query.join(
+            Client,
+            (Client.id == ReconciliationSession.client_id) & (Client.tenant_id == current_user.tenant_id),
+        ).where(
+            or_(
+                func.lower(ReconciliationSession.name).like(term, escape="\\"),
+                func.lower(Client.name).like(term, escape="\\"),
+                func.lower(Client.gstin).like(term, escape="\\"),
+            )
+        )
+
+    total = (await db.execute(select(func.count()).select_from(base_query.subquery()))).scalar_one()
     sessions = (
         await db.execute(
-            select(ReconciliationSession)
-            .where(*scope)
-            .order_by(
+            base_query.order_by(
                 ReconciliationSession.period_year.desc(),
                 ReconciliationSession.period_month.desc(),
                 ReconciliationSession.id,
@@ -163,12 +240,14 @@ async def list_sessions(
             .limit(page_size)
         )
     ).scalars().all()
+    stats = await _compute_session_dashboard_stats(db, current_user.tenant_id, client_id=client_id)
     return PaginatedSessions(
         items=[SessionResponse.model_validate(s) for s in sessions],
         total=total,
         page=page,
         page_size=page_size,
         total_pages=page_count(total, page_size),
+        stats=stats,
     )
 
 
@@ -301,7 +380,9 @@ async def _handle_upload(
 
     file_bytes, filename = await _read_upload(file)
     is_pr = kind == "pr"
-    result = _parse_or_400(parse_pr_file if is_pr else parse_gstr2b_file, file_bytes, filename)
+    result = await asyncio.to_thread(_parse_or_400, parse_pr_file if is_pr else parse_gstr2b_file, file_bytes, filename)
+    # Free the raw upload buffer before DB persistence.
+    del file_bytes
 
     if not is_pr:
         client_gstin = session.client.gstin if session.client else None
@@ -331,11 +412,11 @@ async def _handle_upload(
     await db.execute(delete(model).where(model.session_id == session.id, model.tenant_id == current_user.tenant_id))
 
     if result.records:
-        # ORM bulk INSERT (executemany) — far faster than per-row db.add() on large files.
+        # Chunked bulk INSERT (executemany) — keeps bind params and memory bounded on large files.
         rows: list[dict[str, Any]] = [
             {**r, "session_id": session.id, "tenant_id": current_user.tenant_id} for r in result.records
         ]
-        await db.execute(insert(model), rows)
+        await _bulk_insert(db, model, rows)
 
     stored_errors = [e.as_dict() for e in result.errors[:MAX_STORED_IMPORT_ERRORS]]
     if is_pr:
@@ -419,8 +500,12 @@ async def validation_preview(
     pr_rows = (await db.execute(select(*pr_cols).where(PRRecord.session_id == session.id, PRRecord.tenant_id == current_user.tenant_id))).mappings().all()
     gstr_rows = (await db.execute(select(*gstr_cols).where(GSTR2BRecord.session_id == session.id, GSTR2BRecord.tenant_id == current_user.tenant_id))).mappings().all()
 
-    pr_warnings = validate_pr_records([dict(r) for r in pr_rows])
-    gstr_warnings = validate_gstr2b_records([dict(r) for r in gstr_rows])
+    pr_warnings, gstr_warnings = await asyncio.to_thread(
+        lambda: (
+            validate_pr_records([dict(r) for r in pr_rows]),
+            validate_gstr2b_records([dict(r) for r in gstr_rows]),
+        )
+    )
 
     return ValidationPreviewResponse(
         pr_errors=[ImportRowError(**e) for e in (session.pr_import_errors or [])],
@@ -434,21 +519,52 @@ async def validation_preview(
 
 # ─── Matching ───────────────────────────────────────────────────────────────────────────
 
-def _to_input(r: PRRecord | GSTR2BRecord) -> MatchInput:
+def _row_to_input(r: dict[str, Any]) -> MatchInput:
     return MatchInput(
-        id=str(r.id),
-        supplier_gstin=r.supplier_gstin,
-        invoice_number_normalized=r.invoice_number_normalized,
-        taxable_value=r.taxable_value,
-        total_tax=r.total_tax,
-        document_type=r.document_type,
-        reverse_charge=getattr(r, "reverse_charge", False),
-        igst=r.igst,
-        cgst=r.cgst,
-        sgst=r.sgst,
-        cess=r.cess,
-        invoice_date=r.invoice_date,
+        id=str(r["id"]),
+        supplier_gstin=r["supplier_gstin"],
+        invoice_number_normalized=r["invoice_number_normalized"],
+        taxable_value=r["taxable_value"],
+        total_tax=r["total_tax"],
+        document_type=r.get("document_type"),
+        reverse_charge=bool(r.get("reverse_charge", False)),
+        igst=r.get("igst"),
+        cgst=r.get("cgst"),
+        sgst=r.get("sgst"),
+        cess=r.get("cess"),
+        invoice_date=r.get("invoice_date"),
     )
+
+
+def _compute_match_rows_sync(
+    pr_rows: list[dict[str, Any]],
+    gstr_rows: list[dict[str, Any]],
+    *,
+    tolerance: Decimal,
+    session_id: UUID,
+    tenant_id: UUID,
+) -> list[dict[str, Any]]:
+    """Run deterministic Level-1 matching and construct DB row dicts off the event loop."""
+    pr_inputs = [_row_to_input(r) for r in pr_rows]
+    gstr_inputs = [_row_to_input(r) for r in gstr_rows]
+    outputs = ReconciliationEngine(tolerance=tolerance).run(pr_inputs, gstr_inputs)
+    gstr_by_id = {str(r["id"]): SimpleNamespace(**r) for r in gstr_rows}
+    return [
+        {
+            "session_id": session_id,
+            "tenant_id": tenant_id,
+            "pr_record_id": UUID(o.pr_record_id) if o.pr_record_id else None,
+            "gstr2b_record_id": UUID(o.gstr2b_record_id) if o.gstr2b_record_id else None,
+            "match_status": o.match_status,
+            "original_status": o.match_status,
+            "taxable_diff": o.taxable_diff,
+            "tax_diff": o.tax_diff,
+            "mismatch_reason": add_mismatch_context(
+                o.mismatch_reason, gstr_by_id.get(o.gstr2b_record_id) if o.gstr2b_record_id else None
+            ),
+        }
+        for o in outputs
+    ]
 
 
 @router.post("/sessions/{session_id}/run-matching", response_model=SessionSummary, summary="Run automated matching engine")
@@ -474,10 +590,39 @@ async def run_matching(
     session = await get_session_or_404(db, session_id, current_user.tenant_id, for_update=True)
     ensure_editable(session)
 
-    pr_records = (await db.execute(select(PRRecord).where(PRRecord.session_id == session.id, PRRecord.tenant_id == current_user.tenant_id))).scalars().all()
-    gstr_records = (await db.execute(select(GSTR2BRecord).where(GSTR2BRecord.session_id == session.id, GSTR2BRecord.tenant_id == current_user.tenant_id))).scalars().all()
+    pr_stmt = select(
+        PRRecord.id,
+        PRRecord.supplier_gstin,
+        PRRecord.invoice_number_normalized,
+        PRRecord.taxable_value,
+        PRRecord.total_tax,
+        PRRecord.document_type,
+        PRRecord.igst,
+        PRRecord.cgst,
+        PRRecord.sgst,
+        PRRecord.cess,
+        PRRecord.invoice_date,
+    ).where(PRRecord.session_id == session.id, PRRecord.tenant_id == current_user.tenant_id)
+    gstr_stmt = select(
+        GSTR2BRecord.id,
+        GSTR2BRecord.supplier_gstin,
+        GSTR2BRecord.invoice_number_normalized,
+        GSTR2BRecord.taxable_value,
+        GSTR2BRecord.total_tax,
+        GSTR2BRecord.document_type,
+        GSTR2BRecord.reverse_charge,
+        GSTR2BRecord.itc_availability,
+        GSTR2BRecord.igst,
+        GSTR2BRecord.cgst,
+        GSTR2BRecord.sgst,
+        GSTR2BRecord.cess,
+        GSTR2BRecord.invoice_date,
+    ).where(GSTR2BRecord.session_id == session.id, GSTR2BRecord.tenant_id == current_user.tenant_id)
 
-    if not pr_records and not gstr_records:
+    pr_rows = [dict(r) for r in (await db.execute(pr_stmt)).mappings().all()]
+    gstr_rows = [dict(r) for r in (await db.execute(gstr_stmt)).mappings().all()]
+
+    if not pr_rows and not gstr_rows:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot run matching: session has neither Purchase Register nor GSTR-2B records loaded",
@@ -491,36 +636,22 @@ async def run_matching(
         action=AuditAction.MATCHING_STARTED,
         entity_type="ReconciliationSession",
         session_id=session.id,
-        new_value={"tolerance": str(tolerance), "pr_records": len(pr_records), "gstr2b_records": len(gstr_records)},
+        new_value={"tolerance": str(tolerance), "pr_records": len(pr_rows), "gstr2b_records": len(gstr_rows)},
         ip_address=client_ip(request),
     )
 
-    outputs = ReconciliationEngine(tolerance=tolerance).run(
-        [_to_input(r) for r in pr_records], [_to_input(r) for r in gstr_records]
+    match_rows = await asyncio.to_thread(
+        _compute_match_rows_sync,
+        pr_rows,
+        gstr_rows,
+        tolerance=tolerance,
+        session_id=session.id,
+        tenant_id=current_user.tenant_id,
     )
-    gstr_by_id = {str(r.id): r for r in gstr_records}
 
     await db.execute(delete(MatchResult).where(MatchResult.session_id == session.id, MatchResult.tenant_id == current_user.tenant_id))
-    if outputs:
-        await db.execute(
-            insert(MatchResult),
-            [
-                {
-                    "session_id": session.id,
-                    "tenant_id": current_user.tenant_id,
-                    "pr_record_id": UUID(o.pr_record_id) if o.pr_record_id else None,
-                    "gstr2b_record_id": UUID(o.gstr2b_record_id) if o.gstr2b_record_id else None,
-                    "match_status": o.match_status,
-                    "original_status": o.match_status,
-                    "taxable_diff": o.taxable_diff,
-                    "tax_diff": o.tax_diff,
-                    "mismatch_reason": add_mismatch_context(
-                        o.mismatch_reason, gstr_by_id.get(o.gstr2b_record_id) if o.gstr2b_record_id else None
-                    ),
-                }
-                for o in outputs
-            ],
-        )
+    if match_rows:
+        await _bulk_insert(db, MatchResult, match_rows)
 
     session.status = SessionStatus.REVIEW_PENDING
     session.match_tolerance = tolerance
@@ -536,7 +667,7 @@ async def run_matching(
         entity_type="ReconciliationSession",
         session_id=session.id,
         new_value={
-            "total_results": len(outputs),
+            "total_results": len(match_rows),
             "matched": summary.matched,
             "amount_mismatch": summary.amount_mismatch,
             "pr_only": summary.pr_only,

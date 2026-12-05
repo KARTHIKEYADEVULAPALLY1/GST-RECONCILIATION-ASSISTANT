@@ -90,27 +90,40 @@ async def _authenticate(db: AsyncSession, request: Request, email: str, password
     candidates = (await db.execute(query)).scalars().all()
 
     user = None
+    inactive_match = None
     if not candidates:
         burn_password_check()
     for candidate in candidates:
         if verify_password(password, candidate.hashed_password):
-            user = candidate
-            break
+            if candidate.is_active:
+                user = candidate
+                break
+            if inactive_match is None:
+                inactive_match = candidate
 
+    if user is None and inactive_match is not None:
+        login_throttle.record_failure(ip, email)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is inactive")
     if user is None:
         login_throttle.record_failure(ip, email)
         raise _INVALID_CREDENTIALS
-    if not user.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is inactive")
 
     login_throttle.reset(ip, email)
     return _issue_token(user)
 
 
 def _issue_token(user: User) -> TokenResponse:
+    not_before_us: Optional[int] = None
+    if user.password_changed_at is not None:
+        changed = user.password_changed_at
+        if changed.tzinfo is None:
+            changed = changed.replace(tzinfo=timezone.utc)
+        changed_us = int(changed.replace(microsecond=0).timestamp()) * 1_000_000 + changed.microsecond
+        not_before_us = changed_us + 1
     token = create_access_token(
         data={"sub": str(user.id), "tenant_id": str(user.tenant_id), "role": user.role.value},
         expires_delta=timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
+        not_before_us=not_before_us,
     )
     return TokenResponse(
         access_token=token,
@@ -404,7 +417,11 @@ async def resend_verification(
             headers={"Retry-After": str(retry_after)},
         )
     reset_throttle.record_failure(ip, f"verify:{current_user.email}")
-    firm = (await db.execute(select(Tenant.name).where(Tenant.id == current_user.tenant_id))).scalar_one()
+    firm = (
+        await db.execute(select(Tenant.name).where(Tenant.id == current_user.tenant_id, Tenant.is_active.is_(True)))
+    ).scalar_one_or_none()
+    if firm is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organization account is inactive")
     raw = await issue_token(db, current_user, PURPOSE_VERIFY_EMAIL, ip)
     await db.commit()
     subject, body, html_body = verify_email_bundle(current_user, firm, raw)

@@ -23,8 +23,10 @@ from typing import Any, Iterable, Optional
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 
 from app.models.reconciliation import MatchStatus
+from app.services.reporting.safe_excel import safe_text_cell
 
 RUPEE = "₹"
 ZERO = Decimal("0.00")
@@ -214,16 +216,14 @@ def _sheet_title(s: SupplierFollowUp, used: set[str]) -> str:
 
 
 def _cell(ws, value: Any, *, font=None, fill=None, fmt=None, wrap=False) -> WriteOnlyCell:
-    c = WriteOnlyCell(ws, value=value)
-    if font:
-        c.font = font
-    if fill:
-        c.fill = fill
-    if fmt:
-        c.number_format = fmt
-    if wrap:
-        c.alignment = Alignment(wrap_text=True, vertical="top")
-    return c
+    return safe_text_cell(
+        ws,
+        value,
+        font=font,
+        fill=fill,
+        number_format=fmt,
+        alignment=Alignment(wrap_text=True, vertical="top") if wrap else None,
+    )
 
 
 def _num(v: Optional[Decimal]) -> Optional[float]:
@@ -246,7 +246,7 @@ ITEM_COLUMNS = [
 def _write_supplier_sheet(wb: Workbook, s: SupplierFollowUp, title: str, meta: dict) -> None:
     ws = wb.create_sheet(title)
     for idx, (_, width) in enumerate(ITEM_COLUMNS, start=1):
-        ws.column_dimensions[chr(64 + idx)].width = width
+        ws.column_dimensions[get_column_letter(idx)].width = width
     ws.append([_cell(ws, f"Supplier follow-up: {s.supplier_name or s.supplier_gstin}", font=_TITLE_FONT)])
     ws.append([_cell(ws, f"Supplier GSTIN: {s.supplier_gstin}")])
     client = meta["client_name"] + (f" (GSTIN {meta['client_gstin']})" if meta.get("client_gstin") else "")
@@ -284,7 +284,7 @@ def build_followup_workbook(suppliers: list[SupplierFollowUp], meta: dict) -> by
     index = wb.create_sheet("Index")
     widths = [34, 18, 14, 16, 16, 18, 26]
     for idx, w in enumerate(widths, start=1):
-        index.column_dimensions[chr(64 + idx)].width = w
+        index.column_dimensions[get_column_letter(idx)].width = w
     client = meta["client_name"] + (f" (GSTIN {meta['client_gstin']})" if meta.get("client_gstin") else "")
     index.append([_cell(index, "Supplier follow-up statements", font=_TITLE_FONT)])
     index.append([_cell(index, f"Recipient: {client}   |   Period: {meta['period_label']}")])

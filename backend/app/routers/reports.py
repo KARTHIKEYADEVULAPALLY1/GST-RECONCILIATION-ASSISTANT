@@ -104,9 +104,11 @@ async def _build_report(session: ReconciliationSession, user: User, db: AsyncSes
 
 def _download_url(session_id: UUID, sections: Optional[list[str]]) -> str:
     url = f"/api/reports/sessions/{session_id}/download"
-    if sections:
-        url += "?" + "&".join(f"sections={s}" for s in sections)
-    return url
+    if sections is None:
+        return url
+    if not sections:
+        return f"{url}?include_sections=false"
+    return url + "?" + "&".join(f"sections={s}" for s in sections)
 
 
 @router.post("/sessions/{session_id}/generate", response_model=ReportJobResponse, summary="Prepare Excel report")
@@ -121,12 +123,13 @@ async def generate_report(
     The workbook itself is produced (and audited) when the download URL is fetched.
     """
     session = await get_session_or_404(db, session_id, current_user.tenant_id)
+    sections = list(payload.sections) if payload.sections is not None else None
     return ReportJobResponse(
         job_id=session.id,
         session_id=session.id,
         status="ready",
         created_at=datetime.now(timezone.utc),
-        download_url=_download_url(session.id, list(payload.sections or [])),
+        download_url=_download_url(session.id, sections),
     )
 
 
@@ -137,10 +140,14 @@ async def download_report(
     db: Annotated[AsyncSession, Depends(get_db)],
     request: Request,
     sections: Annotated[Optional[list[ReportSection]], Query()] = None,
+    include_sections: bool = Query(
+        True,
+        description="When false and sections is omitted, include only Summary and All Records",
+    ),
 ):
     """Generate the workbook for the session's current state and stream it as an attachment."""
     session = await get_session_or_404(db, session_id, current_user.tenant_id)
-    selected = list(sections) if sections else list(ALL_REPORT_SECTIONS)
+    selected = list(sections) if sections else (list(ALL_REPORT_SECTIONS) if include_sections else [])
     report_bytes = await _build_report(session, current_user, db, selected)
 
     await write_audit_log(

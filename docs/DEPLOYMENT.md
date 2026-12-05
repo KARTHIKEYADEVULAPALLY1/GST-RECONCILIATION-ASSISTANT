@@ -236,3 +236,13 @@ bash deploy/smoke_test.sh gst.example.com you@yourfirm.in admin@yourfirm.in
 - [ ] The user retention period suits your firm (Data retention page, *Former users*)
 - [ ] If automatic deletion is on: `--dry-run` lists what you expect
 - [ ] `docs/PRIVACY.md` has been completed and reviewed by a lawyer
+
+---
+
+## 10. Cloud deployment (Render + Vercel + Neon PostgreSQL)
+
+When deploying the split architecture (Vercel for the React SPA, Render for the FastAPI container, Neon for managed PostgreSQL):
+
+- **Neon PostgreSQL:** Paste the Neon connection string (`postgresql://...` or `postgresql+asyncpg://...`, with or without `-pooler` and `?sslmode=require`) into `DATABASE_URL`. The backend normalizes the async driver, strips `asyncpg`-incompatible query parameters (`sslmode`, `channel_binding`, `pgbouncer`), enables TLS automatically for `*.neon.tech`, sets `statement_cache_size=0` for `-pooler` endpoints, and recycles pooled connections (`pool_recycle=300`).
+- **Render backend:** `backend/Dockerfile` honours `$PORT` automatically. Set `ENVIRONMENT=production`, a strong `SECRET_KEY`, `APP_BASE_URL=https://<your-vercel-app>.vercel.app`, `ALLOWED_ORIGINS=https://<your-vercel-app>.vercel.app` (and optionally `ALLOWED_ORIGIN_REGEX` for preview URLs), and an HTTPS email provider (`BREVO_API_KEY` or `RESEND_API_KEY`, since free/starter cloud runtimes often block outbound SMTP ports 465/587).
+- **Vercel frontend:** Set `VITE_API_URL=https://<your-render-service>.onrender.com/api` (or route `/api/*` via rewrites). `frontend/vercel.json` serves `/index.html` for all SPA routes such as `/reset-password` and `/verify-email`.

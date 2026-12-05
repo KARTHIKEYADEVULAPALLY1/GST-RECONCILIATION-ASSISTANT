@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.auth_token import PURPOSE_PASSWORD_RESET, AuthToken
+from app.models.tenant import Tenant
 from app.models.user import User
 
 
@@ -53,8 +54,14 @@ async def redeem_token(db: AsyncSession, raw: str, purpose: str) -> Optional[Use
     expires = token.expires_at if token.expires_at.tzinfo else token.expires_at.replace(tzinfo=timezone.utc)
     if expires < now:
         return None
-    user = (await db.execute(select(User).where(User.id == token.user_id))).scalar_one_or_none()
-    if user is None or not user.is_active:
+    user = (
+        await db.execute(
+            select(User)
+            .join(Tenant, Tenant.id == User.tenant_id)
+            .where(User.id == token.user_id, User.is_active.is_(True), Tenant.is_active.is_(True))
+        )
+    ).scalar_one_or_none()
+    if user is None:
         return None
     token.used_at = now
     return user

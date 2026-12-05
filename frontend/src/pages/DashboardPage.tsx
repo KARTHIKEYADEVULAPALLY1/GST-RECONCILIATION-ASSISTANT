@@ -15,7 +15,7 @@ import {
   X,
   Briefcase,
 } from 'lucide-react';
-import { useSessionsList, useCreateSession, useClients } from '../hooks/useReconciliation';
+import { useSessionsList, useSessionDashboardStats, useCreateSession, useClients } from '../hooks/useReconciliation';
 import { usePermissions } from '../hooks/usePermissions';
 import { SessionStatusBadge } from '../components/ui/Badge';
 import { formatNumber, formatMonthName, formatDate } from '../utils/format';
@@ -25,7 +25,9 @@ export default function DashboardPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [isModalOpen, setIsModalOpen] = useState(searchParams.get('action') === 'new');
+  const PAGE_SIZE = 20;
   const [searchTerm, setSearchTerm] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
   const clientFilter = searchParams.get('client') || '';
 
   // Form states for new session modal
@@ -40,7 +42,13 @@ export default function DashboardPage() {
   // 1. Ensure the `sessions` state variable is always initialized as an empty array
   const [sessions, setSessions] = useState<ReconciliationSession[]>([]);
 
-  const { data: rawSessionsData, isLoading } = useSessionsList(1, 100, clientFilter || undefined);
+  const { data: rawSessionsData, isLoading, isFetching } = useSessionsList(
+    currentPage,
+    PAGE_SIZE,
+    clientFilter || undefined,
+    searchTerm.trim() || undefined
+  );
+  const { data: statsData } = useSessionDashboardStats(clientFilter || undefined);
   const { data: clients = [] } = useClients();
   const selectedClient = clients.find((c) => c.id === clientId);
   const filterClientName = clients.find((c) => c.id === clientFilter)?.name;
@@ -50,7 +58,12 @@ export default function DashboardPage() {
     if (!clientId && clients.length === 1) setClientId(clients[0].id);
   }, [clientId, clients]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [clientFilter, searchTerm]);
+
   const setClientFilter = (id: string) => {
+    setCurrentPage(1);
     if (id) searchParams.set('client', id);
     else searchParams.delete('client');
     setSearchParams(searchParams);
@@ -110,33 +123,16 @@ export default function DashboardPage() {
     }
   };
 
-  // 2. Guard the `.filter()` operation by verifying that `sessions` is a valid array
-  const totalSessions = Array.isArray(sessions) ? sessions.length : 0;
-  const pendingReview = Array.isArray(sessions)
-    ? sessions.filter((s) => s?.status === 'review_pending').length
-    : 0;
-  const completedSessions = Array.isArray(sessions)
-    ? sessions.filter((s) => s?.status === 'completed').length
-    : 0;
-  const inProgressSessions = Array.isArray(sessions)
-    ? sessions.filter(
-        (s) => s?.status === 'files_uploaded' || s?.status === 'matching_in_progress'
-      ).length
-    : 0;
+  // Aggregate KPIs come from the backend SQL GROUP BY query across all pages, not the current slice.
+  const stats = statsData ?? rawSessionsData?.stats ?? null;
+  const totalSessions = stats ? stats.total : 0;
+  const pendingReview = stats ? stats.review_pending : 0;
+  const completedSessions = stats ? stats.completed : 0;
+  const inProgressSessions = stats ? stats.ready_to_match : 0;
 
-  const filteredSessions = Array.isArray(sessions)
-    ? sessions.filter((s) => {
-        if (!s) return false;
-        const q = searchTerm.toLowerCase();
-        return (
-          (s.name || '').toLowerCase().includes(q) ||
-          (s.client_name || '').toLowerCase().includes(q) ||
-          (s.client_gstin || '').toLowerCase().includes(q) ||
-          formatMonthName(s.period_month).toLowerCase().includes(q) ||
-          (s.period_year ? s.period_year.toString().includes(q) : false)
-        );
-      })
-    : [];
+  const totalMatching = rawSessionsData?.total ?? sessions.length;
+  const totalPages = Math.max(rawSessionsData?.total_pages ?? 1, 1);
+  const filteredSessions = Array.isArray(sessions) ? sessions : [];
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
@@ -149,7 +145,7 @@ export default function DashboardPage() {
           </div>
           <div>
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Total Sessions</p>
-            <h3 className="text-2xl font-bold text-gray-900 mt-0.5">{totalSessions}</h3>
+            <h3 className="text-2xl font-bold text-gray-900 mt-0.5">{formatNumber(totalSessions)}</h3>
           </div>
         </div>
 
@@ -160,7 +156,7 @@ export default function DashboardPage() {
           </div>
           <div>
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Pending Review</p>
-            <h3 className="text-2xl font-bold text-amber-700 mt-0.5">{pendingReview}</h3>
+            <h3 className="text-2xl font-bold text-amber-700 mt-0.5">{formatNumber(pendingReview)}</h3>
           </div>
         </div>
 
@@ -171,7 +167,7 @@ export default function DashboardPage() {
           </div>
           <div>
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Ready to Match</p>
-            <h3 className="text-2xl font-bold text-indigo-700 mt-0.5">{inProgressSessions}</h3>
+            <h3 className="text-2xl font-bold text-indigo-700 mt-0.5">{formatNumber(inProgressSessions)}</h3>
           </div>
         </div>
 
@@ -182,7 +178,7 @@ export default function DashboardPage() {
           </div>
           <div>
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Reconciled</p>
-            <h3 className="text-2xl font-bold text-green-700 mt-0.5">{completedSessions}</h3>
+            <h3 className="text-2xl font-bold text-green-700 mt-0.5">{formatNumber(completedSessions)}</h3>
           </div>
         </div>
       </div>
@@ -373,6 +369,36 @@ export default function DashboardPage() {
             </tbody>
           </table>
         </div>
+
+        {/* Sessions Pagination */}
+        {rawSessionsData && totalMatching > 0 && (
+          <div className="px-5 py-3.5 border-t border-gray-200 bg-gray-50/40 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-gray-600">
+            <div>
+              Showing <strong>{filteredSessions.length}</strong> of <strong>{formatNumber(totalMatching)}</strong> sessions
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={currentPage <= 1 || isFetching}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1.5 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50"
+              >
+                Previous
+              </button>
+              <span className="font-mono px-2">
+                Page {currentPage} of {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={currentPage >= totalPages || isFetching}
+                onClick={() => setCurrentPage((p) => p + 1)}
+                className="px-3 py-1.5 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Modal: New Reconciliation Session */}

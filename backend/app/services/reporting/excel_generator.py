@@ -15,6 +15,8 @@ from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from app.services.reporting.safe_excel import safe_text_cell, sanitize_excel_text
+
 GREEN_FILL = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
 AMBER_FILL = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
 RED_FILL = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
@@ -104,17 +106,15 @@ def _num(value: Optional[Decimal]) -> Optional[float]:
 
 
 def _cell(ws, value: Any, *, font=None, fill=None, number_format=None, align=None) -> WriteOnlyCell:
-    cell = WriteOnlyCell(ws, value=value)
-    cell.border = THIN_BORDER
-    if font:
-        cell.font = font
-    if fill:
-        cell.fill = fill
-    if number_format:
-        cell.number_format = number_format
-    if align:
-        cell.alignment = align
-    return cell
+    return safe_text_cell(
+        ws,
+        value,
+        font=font,
+        fill=fill,
+        border=THIN_BORDER,
+        number_format=number_format,
+        alignment=align,
+    )
 
 
 def _fmt_date(value: Any) -> str:
@@ -187,7 +187,7 @@ def _write_detail_sheet(wb: Workbook, title: str, rows: Iterable[dict]) -> None:
     if count:
         ws.auto_filter.ref = f"A1:{get_column_letter(len(DETAIL_COLUMNS))}{count + 1}"
     ws.append([])
-    ws.append([WriteOnlyCell(ws, value=DISCLAIMER)])
+    ws.append([safe_text_cell(ws, DISCLAIMER)])
 
 
 def _write_summary_sheet(wb: Workbook, *, session_name: str, period: str, summary: dict, meta: dict) -> None:
@@ -197,9 +197,7 @@ def _write_summary_sheet(wb: Workbook, *, session_name: str, period: str, summar
     ws.column_dimensions["C"].width = 24
 
     def title(value, font):
-        c = WriteOnlyCell(ws, value=value)
-        c.font = font
-        return [None, c]
+        return [None, safe_text_cell(ws, value, font=font)]
 
     ws.append([])
     ws.append(title(session_name, TITLE_FONT))
@@ -257,7 +255,7 @@ def generate_reconciliation_report(
     reviewer_note, reviewed_at, taxable_diff, tax_diff, pr_record, gstr2b_record.
     ``sections`` selects optional tabs (see SECTION_SHEETS); Summary and All Records are always present.
     """
-    selected = set(sections) if sections else set(SECTION_SHEETS)
+    selected = set(sections) if sections is not None else set(SECTION_SHEETS)
     wb = Workbook(write_only=True)
     _write_summary_sheet(wb, session_name=session_name, period=period, summary=summary, meta=meta or {})
     _write_detail_sheet(wb, "All Records", match_results)

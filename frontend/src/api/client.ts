@@ -1,4 +1,15 @@
 import { useAuthStore } from '../store/authStore';
+import {
+  buildApiUrl,
+  buildAuditLogsPath,
+  buildReportDownloadPath,
+  buildSessionStatsPath,
+  buildSessionsListPath,
+  formatHtmlErrorMessage,
+  isHtmlResponse,
+  validateApiConfig,
+} from './config.ts';
+import { ApiError, createHttpClient, extractErrorMessage } from './http.ts';
 import type {
   User,
   UserRole,
@@ -6,6 +17,7 @@ import type {
   TeamMember,
   Client,
   ReconciliationSession,
+  SessionDashboardStats,
   MatchResult,
   SessionSummary,
   PaginatedMatchResults,
@@ -26,125 +38,7 @@ import type {
   DeletionResult,
 } from '../types';
 
-const BASE_URL = import.meta.env.VITE_API_URL || '';
-
-export class ApiError extends Error {
-  public response?: {
-    status: number;
-    statusText?: string;
-    data?: unknown;
-  };
-  public isAxiosError?: boolean;
-
-  constructor(
-    public status: number,
-    message: string,
-    public detail?: unknown,
-    responseObj?: { status: number; statusText?: string; data?: unknown }
-  ) {
-    super(message);
-    this.name = 'ApiError';
-    this.isAxiosError = true;
-    this.response = responseObj || {
-      status,
-      statusText: status === 200 ? 'OK' : `HTTP ${status}`,
-      data: detail,
-    };
-  }
-}
-
-/**
- * Extracts a human-readable error message, HTTP status code, and raw details
- * from any error object (Fetch ApiError, AxiosError, standard Error, or string).
- */
-export function extractErrorMessage(err: unknown): {
-  message: string;
-  statusCode?: number;
-  details?: unknown;
-} {
-  if (!err) {
-    return { message: 'An unexpected error occurred. Please try again.' };
-  }
-
-  const anyErr = err as any;
-
-  // 1. Axios-style error or ApiError with response object
-  if (anyErr?.response || anyErr?.isAxiosError) {
-    const status = anyErr.response?.status ?? anyErr.status;
-    const data = anyErr.response?.data ?? anyErr.detail;
-
-    let serverMessage = '';
-    if (typeof data === 'string' && data.trim()) {
-      serverMessage = data.trim();
-    } else if (data && typeof data === 'object') {
-      if (typeof data.detail === 'string') {
-        serverMessage = data.detail;
-      } else if (Array.isArray(data.detail)) {
-        serverMessage = data.detail
-          .map((e: any) => e?.msg || (typeof e === 'string' ? e : JSON.stringify(e)))
-          .join(', ');
-      } else if (typeof data.error_description === 'string') {
-        serverMessage = data.error_description;
-      } else if (typeof data.error === 'string') {
-        serverMessage = data.error;
-      } else if (typeof data.message === 'string') {
-        serverMessage = data.message;
-      } else if (Array.isArray(data.errors)) {
-        serverMessage = data.errors
-          .map((e: any) => e?.msg || e?.message || (typeof e === 'string' ? e : JSON.stringify(e)))
-          .join(', ');
-      }
-    }
-
-    if (!serverMessage && anyErr.message && !anyErr.message.includes('object Object')) {
-      serverMessage = anyErr.message;
-    }
-
-    const finalMessage = serverMessage || (status ? `HTTP ${status} error response` : 'Request failed');
-    return {
-      message: status ? `[HTTP ${status}] ${finalMessage}` : finalMessage,
-      statusCode: status,
-      details: data || anyErr.response,
-    };
-  }
-
-  // 2. ApiError instance
-  if (err instanceof ApiError) {
-    const status = err.status;
-    const msg = err.message;
-    return {
-      message: status > 0 ? `[HTTP ${status}] ${msg}` : msg,
-      statusCode: status,
-      details: err.detail || err.response,
-    };
-  }
-
-  // 3. Standard JS Error
-  if (err instanceof Error) {
-    const isNetwork =
-      err.message === 'Failed to fetch' ||
-      err.name === 'TypeError' ||
-      (err as any).code === 'ERR_NETWORK';
-    const msg = isNetwork
-      ? 'Unable to connect to the backend server. Please check your network connection and ensure the API server is running.'
-      : err.message;
-    return { message: msg, details: err.stack };
-  }
-
-  // 4. String error
-  if (typeof err === 'string') {
-    return { message: err };
-  }
-
-  return { message: String(err), details: err };
-}
-
-function buildUrl(path: string): string {
-  const apiPath = path.startsWith('/api') ? path : `/api${path.startsWith('/') ? path : `/${path}`}`;
-  if (!BASE_URL) return apiPath;
-  const cleanBase = BASE_URL.replace(/\/+$/, '').replace(/\/api$/, '');
-  return `${cleanBase}${apiPath}`;
-}
+export { ApiError, extractErrorMessage };
 
 /** Expired or revoked token: clear the session and send the user to the login page. */
 function handleUnauthorized(path: string) {
@@ -158,116 +52,11 @@ function handleUnauthorized(path: string) {
   }
 }
 
-async function rawRequest(path: string, options: RequestInit = {}): Promise<Response> {
-  const token = useAuthStore.getState().accessToken;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string>),
-  };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-  // Remove Content-Type for FormData (browser sets boundary automatically)
-  if (options.body instanceof FormData) {
-    delete headers['Content-Type'];
-  }
-  const url = buildUrl(path);
-
-  let res: Response;
-  try {
-    res = await fetch(url, { ...options, headers });
-  } catch (networkErr: any) {
-    const networkMsg =
-      networkErr?.message === 'Failed to fetch'
-        ? 'Unable to reach the backend server. Please verify that the API service is running.'
-        : networkErr?.message || 'Network error occurred. Please check your connection.';
-    throw new ApiError(0, networkMsg, networkErr);
-  }
-  if (res.status === 401) {
-    handleUnauthorized(path);
-  }
-  if (!res.ok) {
-    throw await toApiError(res, url);
-  }
-  return res;
-}
-
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const res = await rawRequest(path, options);
-  if (res.status === 204) return undefined as T;
-  return res.json() as Promise<T>;
-}
-
-async function toApiError(res: Response, url: string): Promise<ApiError> {
-  let errorBody: any = null;
-  let rawText = '';
-  try {
-    rawText = await res.text();
-    if (rawText && rawText.trim()) {
-      try {
-        errorBody = JSON.parse(rawText);
-      } catch {
-        // Response body is plain text or HTML
-      }
-    }
-  } catch {
-    // Stream read failed
-  }
-
-  let errorMessage = '';
-
-  if (errorBody) {
-    if (Array.isArray(errorBody.errors) && errorBody.detail === 'Validation error') {
-      errorMessage = errorBody.errors
-        .map((e: any) => [Array.isArray(e?.loc) ? e.loc.slice(1).join('.') : '', e?.msg].filter(Boolean).join(': '))
-        .join('; ');
-    } else if (typeof errorBody.detail === 'string') {
-      errorMessage = errorBody.detail;
-    } else if (Array.isArray(errorBody.detail)) {
-      errorMessage = errorBody.detail
-        .map((e: any) => e?.msg || (typeof e === 'string' ? e : JSON.stringify(e)))
-        .join(', ');
-    } else if (typeof errorBody.error_description === 'string') {
-      errorMessage = errorBody.error_description;
-    } else if (typeof errorBody.error === 'string') {
-      errorMessage = errorBody.error;
-    } else if (typeof errorBody.message === 'string') {
-      errorMessage = errorBody.message;
-    } else if (Array.isArray(errorBody.errors)) {
-      errorMessage = errorBody.errors
-        .map((e: any) => e?.msg || e?.message || (typeof e === 'string' ? e : JSON.stringify(e)))
-        .join(', ');
-    }
-  }
-
-  if (!errorMessage) {
-    if (rawText && rawText.trim() && !rawText.startsWith('<!DOCTYPE') && !rawText.startsWith('<html')) {
-      errorMessage = rawText.trim();
-    } else if (res.status === 401) {
-      errorMessage = 'Incorrect email or password. Please verify your credentials.';
-    } else if (res.status === 403) {
-      errorMessage = 'Access denied. Your account is inactive or lacks permissions.';
-    } else if (res.status === 404) {
-      errorMessage = `API endpoint not found: ${url}`;
-    } else if (res.status === 502 || res.status === 504) {
-      errorMessage = 'Backend service is temporarily unavailable (Bad Gateway / Timeout).';
-    } else {
-      errorMessage = `HTTP error ${res.status}: ${res.statusText || 'Request failed'}`;
-    }
-  }
-
-  const responseObj = {
-    status: res.status,
-    statusText: res.statusText,
-    data: errorBody || rawText,
-  };
-
-  if (import.meta.env.DEV) {
-    console.error(`[API Error ${res.status}] ${url}:`, { message: errorMessage, response: responseObj });
-  }
-
-  return new ApiError(res.status, errorMessage, errorBody || rawText, responseObj);
-}
+const { rawRequest, request } = createHttpClient({
+  getEnv: () => import.meta.env ?? {},
+  getToken: () => useAuthStore.getState().accessToken,
+  onUnauthorized: handleUnauthorized,
+});
 
 // Auth API
 type TokenResponse = { access_token: string; token_type: string; user: User };
@@ -355,10 +144,9 @@ export const retentionApi = {
 
 // Sessions API
 export const sessionsApi = {
-  list: (page = 1, pageSize = 20, clientId?: string) =>
-    request<PaginatedSessions>(
-      `/api/reconciliations/sessions?page=${page}&page_size=${pageSize}${clientId ? `&client_id=${clientId}` : ''}`
-    ),
+  list: (page = 1, pageSize = 20, clientId?: string, search?: string) =>
+    request<PaginatedSessions>(buildSessionsListPath({ page, pageSize, clientId, search })),
+  stats: (clientId?: string) => request<SessionDashboardStats>(buildSessionStatsPath(clientId)),
   create: (data: { client_id: string; period_month: number; period_year: number; name: string }) =>
     request<ReconciliationSession>('/api/reconciliations/sessions', {
       method: 'POST',
@@ -440,6 +228,16 @@ export const reviewApi = {
 /** Fetch a file with the bearer token (a plain <a href> cannot send it) and save it. */
 async function downloadFile(path: string, fallbackName: string): Promise<string> {
   const res = await rawRequest(path, { method: 'GET' });
+  const contentType = res.headers.get('Content-Type') || '';
+  if (isHtmlResponse(contentType, '')) {
+    const { baseUrl } = validateApiConfig(import.meta.env ?? {});
+    const resolvedUrl = buildApiUrl(path, baseUrl);
+    throw new ApiError(res.status || 502, formatHtmlErrorMessage(res.status || 200, resolvedUrl), {
+      code: 'HTML_RESPONSE',
+      contentType,
+      url: resolvedUrl,
+    });
+  }
   const blob = await res.blob();
   const disposition = res.headers.get('Content-Disposition') || '';
   const match = /filename="?([^"]+)"?/i.exec(disposition);
@@ -458,15 +256,8 @@ async function downloadFile(path: string, fallbackName: string): Promise<string>
 
 export const reportsApi = {
   /** Reconciliation workbook, generated fresh on every call. */
-  download: (sessionId: string, sections: ReportSection[]) => {
-    const params = new URLSearchParams();
-    sections.forEach((s) => params.append('sections', s));
-    const query = params.toString();
-    return downloadFile(
-      `/api/reports/sessions/${sessionId}/download${query ? `?${query}` : ''}`,
-      'GST_Reconciliation.xlsx'
-    );
-  },
+  download: (sessionId: string, sections?: ReportSection[] | null) =>
+    downloadFile(buildReportDownloadPath(sessionId, sections), 'GST_Reconciliation.xlsx'),
   supplierFollowUps: (sessionId: string) =>
     request<SupplierFollowUpList>(`/api/reports/sessions/${sessionId}/supplier-followups`),
   /** Index + one sheet per supplier, or a single supplier's sheet when gstin is given. */
@@ -490,8 +281,8 @@ export const imsApi = {
 
 // Audit API
 export const auditApi = {
-  sessionLogs: (sessionId: string, page = 1) =>
-    request<{ items: AuditLog[]; total: number; total_pages: number }>(
-      `/api/audit/sessions/${sessionId}/logs?page=${page}`
+  sessionLogs: (sessionId: string, page = 1, action?: string, pageSize = 50) =>
+    request<{ items: AuditLog[]; total: number; page: number; page_size: number; total_pages: number }>(
+      buildAuditLogsPath(sessionId, { page, pageSize, action })
     ),
 };

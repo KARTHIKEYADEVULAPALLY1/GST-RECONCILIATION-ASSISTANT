@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
 from app.middleware.tenant_context import set_current_tenant_id
+from app.models.tenant import Tenant
 from app.models.user import User, UserRole
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/token")
@@ -49,11 +50,25 @@ def burn_password_check() -> None:
     verify_password("invalid", _DUMMY_PASSWORD_HASH)
 
 
-def create_access_token(data: dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
+def _dt_to_us(dt: datetime) -> int:
+    """Convert a datetime to exact integer microseconds since epoch."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.replace(microsecond=0).timestamp()) * 1_000_000 + dt.microsecond
+
+
+def create_access_token(
+    data: dict[str, Any],
+    expires_delta: Optional[timedelta] = None,
+    not_before_us: Optional[int] = None,
+) -> str:
     """Encode a signed JWT access token with expiry and issued-at claims."""
     now = datetime.now(timezone.utc)
+    now_us = _dt_to_us(now)
+    if not_before_us is not None and now_us < not_before_us:
+        now_us = not_before_us
     expire = now + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
-    payload = {**data, "exp": expire, "iat": now}
+    payload = {**data, "exp": expire, "iat": now, "iat_us": now_us}
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
@@ -80,19 +95,33 @@ async def get_current_user(
     except (jwt.PyJWTError, KeyError, ValueError):
         raise credentials_exception from None
 
-    result = await db.execute(select(User).where(User.id == user_id, User.tenant_id == tenant_id))
-    user = result.scalar_one_or_none()
-    if user is None:
+    result = await db.execute(
+        select(User, Tenant.is_active)
+        .join(Tenant, Tenant.id == User.tenant_id)
+        .where(User.id == user_id, User.tenant_id == tenant_id)
+    )
+    row = result.one_or_none()
+    if row is None:
         raise credentials_exception
-    # A password change/reset signs out every token issued before it.
+    user, tenant_is_active = row
+    # A password change/reset signs out every token issued before (or in the same microsecond as) it.
     if user.password_changed_at is not None:
         changed = user.password_changed_at
         if changed.tzinfo is None:
             changed = changed.replace(tzinfo=timezone.utc)
-        if issued_at < int(changed.timestamp()):
+        changed_us = _dt_to_us(changed)
+        if "iat_us" in payload:
+            try:
+                if int(payload["iat_us"]) <= changed_us:
+                    raise credentials_exception
+            except (TypeError, ValueError):
+                raise credentials_exception from None
+        elif issued_at <= int(changed.timestamp()):
             raise credentials_exception
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Inactive user account")
+    if not tenant_is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organization account is inactive")
 
     set_current_tenant_id(user.tenant_id)
     return user

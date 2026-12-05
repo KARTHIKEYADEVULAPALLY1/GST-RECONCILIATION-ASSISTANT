@@ -1,39 +1,55 @@
-"""In-process brute-force throttle for the login endpoints.
+"""In-process brute-force throttle for authentication, sign-up, and reset endpoints.
 
-Tracks failed attempts per (client IP, email) in a sliding window. This protects a
-single backend process; when running several workers or replicas, put a shared rate
-limiter (e.g. at the reverse proxy) in front as well.
+Tracks attempts per (client IP, action/email key) in a sliding window. Protecting a single
+backend worker process relies on ``UVICORN_WORKERS=1`` or a shared reverse-proxy rate limiter
+in front when scaling horizontally across multiple workers or replicas.
 """
 
-from collections import deque
+from collections import OrderedDict, deque
 import threading
 import time
 
 from app.config import settings
 
+_MAX_TRACKED_KEYS = 50_000
+
 
 class LoginThrottle:
-    """Sliding-window counter of failed login attempts."""
+    """Thread-safe sliding-window rate limiter with bounded memory and non-mutating checks."""
 
     def __init__(self, max_attempts: int, window_seconds: float):
         self.max_attempts = max_attempts
         self.window_seconds = window_seconds
-        self._failures: dict[tuple[str, str], deque[float]] = {}
+        self._failures: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
         self._lock = threading.Lock()
 
-    def _prune(self, key: tuple[str, str], now: float) -> deque[float]:
-        bucket = self._failures.setdefault(key, deque())
+    def _prune_bucket(self, key: tuple[str, str], now: float) -> deque[float] | None:
+        bucket = self._failures.get(key)
+        if bucket is None:
+            return None
         while bucket and now - bucket[0] > self.window_seconds:
             bucket.popleft()
+        if not bucket:
+            self._failures.pop(key, None)
+            return None
         return bucket
+
+    def _evict_if_full(self, now: float) -> None:
+        if len(self._failures) < _MAX_TRACKED_KEYS:
+            return
+        # First drop keys whose window has naturally expired, preserving active lockouts.
+        for existing_key in list(self._failures.keys()):
+            self._prune_bucket(existing_key, now)
+        while len(self._failures) >= _MAX_TRACKED_KEYS:
+            self._failures.popitem(last=False)
 
     def retry_after(self, ip: str, email: str) -> int:
         """Seconds until another attempt is allowed (0 when not locked)."""
         key = (ip, email.lower())
         now = time.monotonic()
         with self._lock:
-            bucket = self._prune(key, now)
-            if len(bucket) < self.max_attempts:
+            bucket = self._prune_bucket(key, now)
+            if bucket is None or len(bucket) < self.max_attempts:
                 return 0
             return max(1, int(self.window_seconds - (now - bucket[0])))
 
@@ -41,10 +57,14 @@ class LoginThrottle:
         key = (ip, email.lower())
         now = time.monotonic()
         with self._lock:
-            self._prune(key, now).append(now)
-            # Keep memory bounded under credential-stuffing traffic.
-            if len(self._failures) > 50_000:
-                self._failures.clear()
+            bucket = self._prune_bucket(key, now)
+            if bucket is None:
+                self._evict_if_full(now)
+                bucket = deque()
+                self._failures[key] = bucket
+            else:
+                self._failures.move_to_end(key)
+            bucket.append(now)
 
     def reset(self, ip: str, email: str) -> None:
         with self._lock:

@@ -6,7 +6,9 @@ RUN npm ci --no-audit --no-fund
 COPY . .
 # Same-origin API calls (nginx proxies /api to the backend), so VITE_API_URL stays empty.
 ARG VITE_API_URL=""
+ARG VITE_ALLOW_SAME_ORIGIN_API="true"
 ENV VITE_API_URL=${VITE_API_URL}
+ENV VITE_ALLOW_SAME_ORIGIN_API=${VITE_ALLOW_SAME_ORIGIN_API}
 RUN npm run build
 
 # ── Runtime stage ───────────────────────────────────────────

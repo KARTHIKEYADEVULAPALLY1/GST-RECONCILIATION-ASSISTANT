@@ -57,6 +57,9 @@ SUPPORTED_EXTENSIONS = (".xlsx", ".xlsm", ".csv")
 REQUIRED_FIELDS = frozenset({"supplier_gstin", "invoice_number", "taxable_value"})
 HEADER_SCAN_ROWS = 30
 MAX_STORED_RAW_CELL = 500
+MAX_XLSX_ZIP_ENTRIES = 2000
+MAX_XLSX_COLUMNS = 500
+_XML_ENTITY_PROBE_BYTES = 4096
 
 AMOUNT_FIELDS = ("igst", "cgst", "sgst", "cess")
 
@@ -262,7 +265,9 @@ class _Table:
 def _resolve_columns(row: list[Any], parent: Optional[list[Any]], column_map: dict[str, str]) -> dict[int, str]:
     mapping: dict[int, str] = {}
     seen: set[str] = set()
-    for idx, cell in enumerate(row):
+    total_cols = max(len(row), len(parent) if parent is not None else 0)
+    for idx in range(total_cols):
+        cell = row[idx] if idx < len(row) else None
         name = _clean_header(cell)
         canonical = column_map.get(name) if name else None
         if canonical is None and parent is not None and idx < len(parent):
@@ -325,20 +330,79 @@ def _read_csv(file_bytes: bytes) -> dict[str, list[list[Any]]]:
     except csv.Error:
         delimiter = ","
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-    return {"CSV": [list(r) for r in reader]}
+    rows: list[list[Any]] = []
+    for row in reader:
+        rows.append(list(row))
+        if len(rows) > settings.MAX_UPLOAD_ROWS:
+            raise FileTooLargeError(f"File exceeds the {settings.MAX_UPLOAD_ROWS:,} row limit")
+    return {"CSV": rows}
+
+
+def _inspect_xlsx_zip(file_bytes: bytes) -> None:
+    """Reject ZIP bombs, excessive entries, and DTD entity declarations before loading openpyxl."""
+    max_uncompressed = settings.MAX_XLSX_UNCOMPRESSED_MB * 1024 * 1024
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(file_bytes))
+    except (zipfile.BadZipFile, OSError, ValueError) as exc:
+        raise UnsupportedFileFormatError(f"File is not a valid .xlsx workbook: {exc}") from exc
+
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_XLSX_ZIP_ENTRIES:
+            raise FileTooLargeError(f"Workbook archive contains too many entries ({len(infos)})")
+
+        total_uncompressed = 0
+        total_compressed = 0
+        for info in infos:
+            if info.file_size < 0 or info.compress_size < 0:
+                raise UnsupportedFileFormatError("Workbook archive contains invalid entry sizes")
+            if info.file_size > max_uncompressed:
+                raise FileTooLargeError(
+                    f"Workbook XML entry exceeds {settings.MAX_XLSX_UNCOMPRESSED_MB} MB uncompressed limit"
+                )
+            total_uncompressed += info.file_size
+            total_compressed += info.compress_size
+            if total_uncompressed > max_uncompressed:
+                raise FileTooLargeError(
+                    f"Workbook uncompressed size exceeds {settings.MAX_XLSX_UNCOMPRESSED_MB} MB limit"
+                )
+            if total_uncompressed > 5 * 1024 * 1024:
+                ratio = total_uncompressed / max(total_compressed, 1)
+                if ratio > settings.MAX_XLSX_COMPRESSION_RATIO:
+                    raise FileTooLargeError("Workbook archive compression ratio exceeds safe limits")
+
+            if info.filename.lower().endswith((".xml", ".rels")) and info.file_size > 0:
+                with zf.open(info, "r") as member:
+                    head = member.read(_XML_ENTITY_PROBE_BYTES).upper()
+                if b"<!ENTITY" in head or b"<!DOCTYPE" in head:
+                    raise UnsupportedFileFormatError("Workbook XML contains disallowed DTD/entity declarations")
 
 
 def _read_xlsx(file_bytes: bytes) -> dict[str, list[list[Any]]]:
     import openpyxl  # local import keeps module import cheap
 
+    _inspect_xlsx_zip(file_bytes)
     try:
         wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
     except (zipfile.BadZipFile, KeyError, OSError, ValueError) as exc:
         raise UnsupportedFileFormatError(f"File is not a valid .xlsx workbook: {exc}") from exc
     try:
         sheets: dict[str, list[list[Any]]] = {}
+        seen_rows = 0
         for ws in wb.worksheets:
-            sheets[ws.title] = [list(r) for r in ws.iter_rows(values_only=True)]
+            sheet_rows: list[list[Any]] = []
+            for r in ws.iter_rows(values_only=True):
+                seen_rows += 1
+                if seen_rows > settings.MAX_UPLOAD_ROWS:
+                    raise FileTooLargeError(f"Workbook exceeds the {settings.MAX_UPLOAD_ROWS:,} row limit")
+                row_vals = list(r)
+                # Strip formatted trailing blank cells (Excel can emit 16,384 empty columns per row).
+                while row_vals and row_vals[-1] is None:
+                    row_vals.pop()
+                if len(row_vals) > MAX_XLSX_COLUMNS:
+                    raise FileTooLargeError(f"Workbook row exceeds the {MAX_XLSX_COLUMNS} column limit")
+                sheet_rows.append(row_vals)
+            sheets[ws.title] = sheet_rows
         return sheets
     finally:
         wb.close()
@@ -547,14 +611,18 @@ def _parse_rows(table: _Table, gstr2b: bool) -> tuple[list[dict[str, Any]], list
 def _parse_file(file_bytes: bytes, filename: str, *, gstr2b: bool) -> ParseResult:
     source_label = "GSTR-2B" if gstr2b else "Purchase Register"
     sheets = _load_sheets(file_bytes, filename)
+    recipient_gstin = detect_recipient_gstin(sheets) if gstr2b else None
     column_map = GSTR2B_COLUMN_MAP if gstr2b else PR_COLUMN_MAP
     tables, notices = _select_tables(sheets, column_map, source_label, portal_aware=gstr2b)
+    # Release raw sheet arrays before row normalization to keep peak upload memory bounded.
+    sheets.clear()
 
     records: list[dict[str, Any]] = []
     errors: list[ParseError] = []
     total = skipped = 0
     for table in tables:
         t_records, t_errors, t_total, t_skipped = _parse_rows(table, gstr2b)
+        table.rows.clear()
         records.extend(t_records)
         errors.extend(t_errors)
         total += t_total
@@ -564,7 +632,7 @@ def _parse_file(file_bytes: bytes, filename: str, *, gstr2b: bool) -> ParseResul
         raise EmptyFileError(f"File '{filename}' contains no data rows")
 
     return ParseResult(
-        recipient_gstin=detect_recipient_gstin(sheets) if gstr2b else None,
+        recipient_gstin=recipient_gstin,
         records=records,
         errors=errors,
         total_rows=total,

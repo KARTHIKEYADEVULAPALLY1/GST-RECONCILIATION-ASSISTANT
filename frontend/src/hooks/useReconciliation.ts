@@ -6,17 +6,26 @@ import { useToast } from '../components/ui/Toast';
 export const reconciliationKeys = {
   all: ['reconciliation'] as const,
   sessions: () => [...reconciliationKeys.all, 'sessions'] as const,
+  sessionStats: (clientId?: string) => [...reconciliationKeys.all, 'session-stats', clientId ?? 'all'] as const,
   session: (id: string) => [...reconciliationKeys.all, 'session', id] as const,
   summary: (id: string) => [...reconciliationKeys.all, 'summary', id] as const,
   results: (id: string, page: number, pageSize: number, statusFilter?: string, search?: string) =>
     [...reconciliationKeys.all, 'results', id, { page, pageSize, statusFilter, search }] as const,
 };
 
-// Fetch list of reconciliation sessions (optionally for one client)
-export function useSessionsList(page = 1, pageSize = 20, clientId?: string) {
+// Fetch list of reconciliation sessions (paginated + optional client/search filter)
+export function useSessionsList(page = 1, pageSize = 20, clientId?: string, search?: string) {
   return useQuery({
-    queryKey: [...reconciliationKeys.sessions(), page, pageSize, clientId ?? 'all'],
-    queryFn: () => sessionsApi.list(page, pageSize, clientId),
+    queryKey: [...reconciliationKeys.sessions(), page, pageSize, clientId ?? 'all', search ?? ''],
+    queryFn: () => sessionsApi.list(page, pageSize, clientId, search),
+  });
+}
+
+// Fetch accurate backend-aggregated dashboard session KPIs across all pages
+export function useSessionDashboardStats(clientId?: string) {
+  return useQuery({
+    queryKey: reconciliationKeys.sessionStats(clientId),
+    queryFn: () => sessionsApi.stats(clientId),
   });
 }
 

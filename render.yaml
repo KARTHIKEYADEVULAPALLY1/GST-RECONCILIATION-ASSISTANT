@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: gst-reconciliation-assistant
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /api/health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: UVICORN_WORKERS
+        value: "1"
+      - key: APP_BASE_URL
+        value: https://gst-reconciliation-assistant.vercel.app
+      - key: ALLOWED_ORIGINS
+        value: https://gst-reconciliation-assistant.vercel.app
+      - key: ALLOWED_ORIGIN_REGEX
+        value: ^https://gst-reconciliation-assistant(-[a-z0-9-]+)?\.vercel\.app$
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false

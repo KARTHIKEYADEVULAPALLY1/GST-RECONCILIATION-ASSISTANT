@@ -261,7 +261,7 @@ async def manual_link(
         await db.execute(
             select(MatchResult)
             .options(selectinload(MatchResult.pr_record), selectinload(MatchResult.gstr2b_record))
-            .where(MatchResult.id == manual_match.id)
+            .where(MatchResult.id == manual_match.id, MatchResult.tenant_id == current_user.tenant_id)
         )
     ).scalar_one()
     return MatchResultResponse.model_validate(reloaded)

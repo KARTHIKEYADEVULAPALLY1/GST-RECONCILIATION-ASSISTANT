@@ -30,8 +30,11 @@ class Settings(BaseSettings):
     DATABASE_URL: str = (
         f"postgresql+asyncpg://gst_user:{DEFAULT_DB_PASSWORD}@localhost:5432/gst_reconciliation"
     )
-    DB_POOL_SIZE: int = 10
-    DB_MAX_OVERFLOW: int = 20
+    DB_POOL_SIZE: int = Field(default=5, ge=1, le=50)
+    DB_MAX_OVERFLOW: int = Field(default=5, ge=0, le=50)
+    DB_POOL_TIMEOUT: int = Field(default=30, ge=1, le=120)
+    DB_POOL_RECYCLE: int = Field(default=300, ge=30, le=3600)
+    DB_CONNECT_TIMEOUT: int = Field(default=15, ge=1, le=60)
 
     SECRET_KEY: str = DEFAULT_SECRET_KEY
     ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"
@@ -44,6 +47,10 @@ class Settings(BaseSettings):
     LOGIN_LOCKOUT_MINUTES: int = 15
 
     MAX_UPLOAD_SIZE_MB: int = 50
+    MAX_UPLOAD_ROWS: int = Field(default=100_000, ge=100, le=1_000_000)
+    MAX_XLSX_UNCOMPRESSED_MB: int = Field(default=100, ge=5, le=1024)
+    MAX_XLSX_COMPRESSION_RATIO: int = Field(default=100, ge=10, le=1000)
+    DB_INSERT_BATCH_SIZE: int = Field(default=1000, ge=50, le=1500)
     # Upper bound a reviewer may choose for rupee tolerance when running the matching engine.
     MAX_MATCH_TOLERANCE: Decimal = Decimal("100.00")
 
@@ -51,6 +58,18 @@ class Settings(BaseSettings):
     ALLOWED_ORIGINS: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://localhost:3000",
+    ]
+    # Optional regex for dynamic preview domains (e.g. Vercel preview deployments).
+    ALLOWED_ORIGIN_REGEX: str | None = None
+    # Reverse proxies whose X-Forwarded-For headers are trusted when determining client IP.
+    TRUSTED_PROXY_IPS: Annotated[list[str], NoDecode] = [
+        "127.0.0.1",
+        "::1",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "100.64.0.0/10",
+        "fc00::/7",
     ]
 
     # Public "Create account" (sign-up): registers a NEW firm with the caller as its Admin.
@@ -103,6 +122,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "APP_BASE_URL",
+        "ALLOWED_ORIGIN_REGEX",
         "EMAIL_PROVIDER",
         "EMAIL_BACKEND",
         "BREVO_API_KEY",
@@ -119,7 +139,7 @@ class Settings(BaseSettings):
             return stripped or None
         return value
 
-    @field_validator("ALLOWED_ORIGINS", mode="before")
+    @field_validator("ALLOWED_ORIGINS", "TRUSTED_PROXY_IPS", mode="before")
     @classmethod
     def _parse_origins(cls, value: Any) -> Any:
         if isinstance(value, str):
@@ -178,7 +198,10 @@ class Settings(BaseSettings):
             problems.append(f"SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} characters")
         if f":{DEFAULT_DB_PASSWORD}@" in self.DATABASE_URL:
             problems.append("DATABASE_URL uses the default development password")
-        if "sqlite" in self.DATABASE_URL:
+        db_lower = self.DATABASE_URL.strip().lower()
+        if "sqlite" in db_lower or not db_lower.startswith(
+            ("postgres://", "postgresql://", "postgresql+asyncpg://", "postgresql+psycopg://", "postgresql+psycopg2://")
+        ):
             problems.append("DATABASE_URL must point to PostgreSQL in production")
         if self.DEBUG:
             problems.append("DEBUG must be false")

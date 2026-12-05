@@ -76,11 +76,11 @@ Reconciles a client's **Purchase Register (books)** with the **GSTR-2B** stateme
 | Layer | Technology |
 |---|---|
 | Frontend | React 19, Vite 6, TypeScript 5.7, Tailwind CSS 4, TanStack Query 5, Zustand 5, React Router 7 |
-| Backend | Python 3.12, FastAPI 0.115, Pydantic v2, SQLAlchemy 2 (async), Alembic |
+| Backend | Python 3.12, FastAPI 0.165, Pydantic v2, SQLAlchemy 2 (async), Alembic |
 | Data | openpyxl (read-only and write-only streaming), stdlib `csv`, `decimal.Decimal` (no floats in money arithmetic) |
 | Auth | JWT (PyJWT, HS256), bcrypt |
-| Database | PostgreSQL 16 |
-| Serving | Uvicorn (multi-worker) behind nginx (SPA + `/api` reverse proxy) |
+| Database | PostgreSQL 16 (Docker or Neon managed PostgreSQL) |
+| Serving | Uvicorn behind nginx (Docker) or Render (API) + Vercel (SPA) |
 | Tests | pytest + pytest-asyncio + httpx, on SQLite or PostgreSQL. GitHub Actions CI. |
 
 ---
